@@ -367,7 +367,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         context.uniform1f(uniforms.uPs, ptSize);
         context.uniform1f(
           uniforms.uHair,
-          isReduced ? 1.0 : 1.0 + 0.45 * Math.sin(t * 0.55)
+          isReduced ? 0.78 : 0.78 + 0.22 * Math.sin(t * 0.55)
         );
         context.uniform1f(uniforms.uReveal, revealEase);
         context.uniform1f(uniforms.uMotion, motion);
@@ -384,11 +384,11 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           context.blendFunc(context.SRC_ALPHA, context.ONE_MINUS_SRC_ALPHA);
           context.depthMask(false);
 
-          context.uniform1f(uniforms.uAlpha, 0.18);
+          context.uniform1f(uniforms.uAlpha, 0.09);
           bindAttributes(connBuf.buffer);
           context.drawArrays(context.LINES, 0, connBuf.count);
 
-          context.uniform1f(uniforms.uAlpha, 0.68);
+          context.uniform1f(uniforms.uAlpha, 0.36);
           context.uniform1f(uniforms.uBias, 0.004);
           bindAttributes(hairBuf.buffer);
           context.drawArrays(context.LINES, 0, hairBuf.count);

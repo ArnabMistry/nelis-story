@@ -215,11 +215,11 @@ export function generateStargazerBuffers(
   const conn: number[] = [];
   const surfSamples: Vec3[] = [];
 
-  const innerPetalPts = density === "compact" ? 10500 : 15500;
-  const hairPerPetal = density === "compact" ? 450 : 700;
-  const stamenSteps = density === "compact" ? 360 : 520;
-  const antherSteps = density === "compact" ? 280 : 420;
-  const maxConnections = density === "compact" ? 950 : 1800;
+  const innerPetalPts = density === "compact" ? 12500 : 18000;
+  const hairPerPetal = density === "compact" ? 95 : 150;
+  const stamenSteps = density === "compact" ? 440 : 620;
+  const antherSteps = density === "compact" ? 340 : 500;
+  const maxConnections = density === "compact" ? 120 : 220;
 
   function addPetal(
     fr: LocalFrame,
@@ -305,11 +305,11 @@ export function generateStargazerBuffers(
         n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]
       );
       let sh =
-        (0.36 + 0.8 * diff) *
-        (0.55 + 0.45 * smooth(0, 0.3, u)) *
-        (0.84 + 0.3 * rand());
-      if (rand() < 0.04) {
-        sh *= 1.5;
+        (0.36 + 0.78 * diff) *
+        (0.6 + 0.4 * smooth(0, 0.28, u)) *
+        (0.88 + 0.22 * rand());
+      if (rand() < 0.015) {
+        sh *= 1.25;
       }
 
       const shaded: Vec3 = [
@@ -324,17 +324,17 @@ export function generateStargazerBuffers(
     }
 
     for (let i = 0; i < nHair; i++) {
-      const u = 0.06 + 0.94 * Math.pow(rand(), 0.8);
+      const u = 0.1 + 0.88 * Math.pow(rand(), 0.85);
       const v = rand() < 0.5 ? -1 : 1;
       const P = S.pos(u, v);
-      const Q = S.pos(Math.min(1.02, u + 0.03 * rnd(-1, 2)), v * 1.3);
+      const Q = S.pos(Math.min(1.02, u + 0.03 * rnd(-1, 2)), v * 1.18);
       let d = norm([Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]);
       d = norm([
-        d[0] + rnd(-0.45, 0.45),
-        d[1] + rnd(-0.45, 0.45),
-        d[2] + rnd(-0.45, 0.45),
+        d[0] + rnd(-0.22, 0.22),
+        d[1] + rnd(-0.22, 0.22),
+        d[2] + rnd(-0.22, 0.22),
       ]);
-      const len = o.L * rnd(0.025, 0.075) * (rand() < 0.08 ? 2.2 : 1);
+      const len = o.L * rnd(0.012, 0.032);
       const W = fr.pt(P);
       const dirScaled = fr.dir(d);
       const V: Vec3 = [
@@ -342,8 +342,8 @@ export function generateStargazerBuffers(
         dirScaled[1] * len,
         dirScaled[2] * len,
       ];
-      const base: Vec3 = [0.97, 0.8, 0.86];
-      const tip: Vec3 = [1, 0.95, 0.96];
+      const base: Vec3 = [0.88, 0.48, 0.62];
+      const tip: Vec3 = [0.98, 0.82, 0.88];
       const seed = rand();
       putVertex(hair, W, base, V, seed, 0);
       putVertex(hair, W, tip, V, seed, 1);
@@ -387,11 +387,11 @@ export function generateStargazerBuffers(
       for (let k = 0; k < stamenSteps; k++) {
         const t = rand();
         const p = at(t);
-        const j = 0.007 * L;
+        const j = 0.005 * L;
         const c = pist
-          ? ([0.72, 0.8, 0.42] as Vec3)
-          : mix3([0.8, 0.86, 0.36], [0.97, 0.8, 0.2], t);
-        const sh = rnd(0.7, 1.15);
+          ? mix3([0.58, 0.72, 0.34], [0.76, 0.84, 0.48], t)
+          : mix3([0.64, 0.76, 0.34], [0.96, 0.86, 0.62], t);
+        const sh = rnd(0.78, 1.12);
         putVertex(
           pts,
           fr.pt([p[0] + rnd(-j, j), p[1] + rnd(-j, j), p[2] + rnd(-j, j)]),
@@ -434,8 +434,8 @@ export function generateStargazerBuffers(
               rr,
         ];
         const c = pist
-          ? ([0.45, 0.5, 0.22] as Vec3)
-          : mix3([0.55, 0.2, 0.05], [0.9, 0.5, 0.15], rand());
+          ? mix3([0.48, 0.62, 0.24], [0.68, 0.8, 0.4], rand())
+          : mix3([0.52, 0.16, 0.04], [0.88, 0.44, 0.12], rand());
         putVertex(pts, fr.pt(p), c, [0, 0, 0], rand(), 0);
       }
     }
@@ -487,11 +487,11 @@ export function generateStargazerBuffers(
     if (!row || row.length === 0) continue;
     const b = surfSamples[row[(rand() * row.length) | 0]];
     const dx = Math.abs(a[0] - b[0]);
-    if (dx < 0.22 || dx > 1.05) continue;
+    if (dx < 0.18 || dx > 0.68) continue;
 
-    const z = Math.min(a[2], b[2]) - rnd(0.16, 0.42);
-    const g = rnd(0.3, 0.85);
-    const col: Vec3 = [g, g * 0.94, g * 0.93];
+    const z = Math.min(a[2], b[2]) - rnd(0.14, 0.34);
+    const g = rnd(0.22, 0.52);
+    const col: Vec3 = [g * 0.82, g * 0.45, g * 0.58];
     putVertex(conn, [a[0], a[1], z], col, [0, 0, 0], rand(), 0);
     putVertex(conn, [b[0], b[1], z], col, [0, 0, 0], rand(), 0);
     made++;

@@ -106,7 +106,7 @@ export function StoryExperience() {
                 reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
               }ms cubic-bezier(0.22, 1, 0.36, 1)`,
               background:
-                "radial-gradient(circle at 50% 50%, rgba(232, 140, 165, 0.14) 0%, rgba(155, 32, 72, 0.06) 30%, rgba(0, 0, 0, 0) 60%)",
+                "radial-gradient(circle at 50% 50%, rgba(232, 130, 162, 0.15) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(0, 0, 0, 0) 68%)",
             }}
           />
 
