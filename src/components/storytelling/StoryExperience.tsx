@@ -1,40 +1,77 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { STORY_CONFIG } from "@/config/story";
+import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
 import { StorySequence } from "./StorySequence";
 
-type ExperiencePhase = "narrative" | "pre-reveal" | "flower";
+const StargazerScene = dynamic(
+  () =>
+    import("@/components/flower/StargazerScene").then(
+      (mod) => mod.StargazerScene
+    ),
+  { ssr: false }
+);
+
+type ExperiencePhase = "narrative" | "pre-reveal" | "glow" | "flower";
 
 export function StoryExperience() {
+  const reducedMotion = usePrefersReducedMotion();
   const [phase, setPhase] = useState<ExperiencePhase>("narrative");
   const [runKey, setRunKey] = useState(0);
   const [wasSkipped, setWasSkipped] = useState(false);
+  const [showReplay, setShowReplay] = useState(false);
 
   const handleNarrativeComplete = useCallback((skipped: boolean) => {
     setWasSkipped(skipped);
+    setShowReplay(false);
     setPhase("pre-reveal");
   }, []);
 
+  // Phase progression: pre-reveal darkness -> subtle pink glow -> flower materialization
   useEffect(() => {
-    if (phase !== "pre-reveal") {
-      return;
+    if (phase === "pre-reveal") {
+      const darknessMs = wasSkipped
+        ? 300
+        : reducedMotion
+          ? 350
+          : ANIMATION_TIMING.preRevealDarknessMs;
+
+      const timer = window.setTimeout(() => {
+        setPhase("glow");
+      }, darknessMs);
+      return () => window.clearTimeout(timer);
     }
 
-    const darknessMs = wasSkipped ? 320 : ANIMATION_TIMING.preRevealDarknessMs;
-    const timer = window.setTimeout(() => {
-      setPhase("flower");
-    }, darknessMs);
+    if (phase === "glow") {
+      const glowLeadMs = reducedMotion ? 150 : 480;
+      const timer = window.setTimeout(() => {
+        setPhase("flower");
+      }, glowLeadMs);
+      return () => window.clearTimeout(timer);
+    }
 
-    return () => window.clearTimeout(timer);
-  }, [phase, wasSkipped]);
+    if (phase === "flower") {
+      const replayDelayMs = reducedMotion ? 400 : 1800;
+      const timer = window.setTimeout(() => {
+        setShowReplay(true);
+      }, replayDelayMs);
+      return () => window.clearTimeout(timer);
+    }
+  }, [phase, reducedMotion, wasSkipped]);
 
   const handleReplay = useCallback(() => {
     setWasSkipped(false);
+    setShowReplay(false);
     setRunKey((prev) => prev + 1);
     setPhase("narrative");
   }, []);
+
+  const shouldMountFlower = phase !== "narrative";
+  const isGlowVisible = phase === "glow" || phase === "flower";
+  const isFlowerActive = phase === "flower";
 
   return (
     <main
@@ -49,18 +86,27 @@ export function StoryExperience() {
         />
       )}
 
-      {phase === "flower" && (
+      {shouldMountFlower && (
         <section
-          className="relative flex min-h-screen min-h-[100svh] w-full items-center justify-center bg-black"
+          className="relative h-screen h-[100svh] w-full overflow-hidden bg-black"
           aria-label="Stargazer lily"
         >
-          {/* Subtle ambient pink glow backing the central flower reveal */}
+          {/* Lazy-loaded WebGL Stargazer scene; remains dark until phase === "flower" */}
+          <div className="absolute inset-0">
+            <StargazerScene active={isFlowerActive} />
+          </div>
+
+          {/* Subtle pink ambient aura emerging gently before and around the flower */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
+            className="pointer-events-none absolute inset-0 mix-blend-screen"
             style={{
+              opacity: isGlowVisible ? 1 : 0,
+              transition: `opacity ${
+                reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
+              }ms cubic-bezier(0.22, 1, 0.36, 1)`,
               background:
-                "radial-gradient(circle at 50% 48%, rgba(232, 140, 165, 0.14) 0%, rgba(130, 28, 60, 0.06) 28%, rgba(0, 0, 0, 0) 62%)",
+                "radial-gradient(circle at 50% 50%, rgba(232, 140, 165, 0.14) 0%, rgba(155, 32, 72, 0.06) 30%, rgba(0, 0, 0, 0) 60%)",
             }}
           />
 
@@ -68,7 +114,12 @@ export function StoryExperience() {
             <button
               type="button"
               onClick={handleReplay}
-              className="pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[11px] tracking-[0.22em] uppercase text-[#f5ede4]/45 transition-colors duration-300 hover:text-[#f5ede4]/85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full"
+              tabIndex={showReplay ? 0 : -1}
+              className={`pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[11px] tracking-[0.22em] uppercase text-[#f5ede4]/42 transition-all duration-700 hover:text-[#f5ede4]/85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full ${
+                showReplay
+                  ? "opacity-100"
+                  : "opacity-0 pointer-events-none"
+              }`}
               aria-label="Replay opening story"
             >
               Replay
