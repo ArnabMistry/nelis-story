@@ -25,6 +25,16 @@ body {
   overscroll-behavior: none;
 }
 
+.min-h-story {
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+.h-story {
+  height: 100vh;
+  height: 100svh;
+}
+
 .story-safe-area {
   padding-top: max(1.5rem, env(safe-area-inset-top));
   padding-right: max(1.5rem, env(safe-area-inset-right));

@@ -169,15 +169,23 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     }
   }, [currentLine, reducedMotion, stage]);
 
-  const handleStageKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === " " || event.key === "Enter") {
+  useEffect(() => {
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.target instanceof HTMLButtonElement) return;
+      if (
+        event.key === " " ||
+        event.key === "Enter" ||
+        event.key === "ArrowRight"
+      ) {
         event.preventDefault();
         handleAdvance();
       }
-    },
-    [handleAdvance]
-  );
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown);
+  }, [handleAdvance]);
 
   const handleSkip = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -192,9 +200,8 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
 
   return (
     <div
-      className="relative flex min-h-screen min-h-[100svh] w-full flex-col items-center justify-center story-safe-area cursor-pointer"
+      className="relative flex min-h-story w-full flex-col items-center justify-center story-safe-area cursor-pointer"
       onClick={handleAdvance}
-      onKeyDown={handleStageKeyDown}
       role="region"
       aria-label="Opening story"
       aria-live="polite"

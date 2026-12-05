@@ -33,7 +33,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${cormorantGaramond.variable} bg-black text-[#f5ede4] antialiased`}
     >
-      <body className="min-h-screen min-h-[100svh] bg-black text-[#f5ede4] overflow-x-hidden selection:bg-[#d96b8c]/30 selection:text-[#fff6f8]">
+      <body className="min-h-story bg-black text-[#f5ede4] overflow-x-hidden selection:bg-[#d96b8c]/30 selection:text-[#fff6f8]">
         {children}
       </body>
     </html>

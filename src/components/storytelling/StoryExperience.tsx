@@ -75,7 +75,7 @@ export function StoryExperience() {
 
   return (
     <main
-      className="relative min-h-screen min-h-[100svh] w-full overflow-hidden bg-black"
+      className="relative min-h-story w-full overflow-hidden bg-black"
       aria-label="Neli's Story"
     >
       {phase === "narrative" && (
@@ -88,7 +88,7 @@ export function StoryExperience() {
 
       {shouldMountFlower && (
         <section
-          className="relative h-screen h-[100svh] w-full overflow-hidden bg-black"
+          className="relative h-story w-full overflow-hidden bg-black"
           aria-label="Stargazer lily"
         >
           {/* Lazy-loaded WebGL Stargazer scene; remains dark until phase === "flower" */}
