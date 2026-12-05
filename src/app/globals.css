@@ -1,26 +1,70 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg-midnight: #000000;
+  --text-ivory: #f5ede4;
+  --text-ivory-muted: rgba(245, 237, 228, 0.56);
+  --accent-petal: #e88ca5;
+  --accent-petal-glow: rgba(232, 140, 165, 0.16);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--bg-midnight);
+  --color-foreground: var(--text-ivory);
+  --font-serif: var(--font-story-serif), Georgia, "Times New Roman", serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-midnight);
+  color: var(--text-ivory);
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+.story-safe-area {
+  padding-top: max(1.5rem, env(safe-area-inset-top));
+  padding-right: max(1.5rem, env(safe-area-inset-right));
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  padding-left: max(1.5rem, env(safe-area-inset-left));
+}
+
+.story-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.375rem, 4.8vw, 2.5rem);
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0.015em;
+  text-wrap: balance;
+}
+
+@keyframes cursorBlink {
+  0%,
+  45% {
+    opacity: 0.72;
+  }
+  55%,
+  100% {
+    opacity: 0;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.story-cursor {
+  display: inline-block;
+  width: 1px;
+  height: 0.92em;
+  margin-left: 0.18em;
+  vertical-align: -0.1em;
+  background-color: var(--accent-petal);
+  animation: cursorBlink 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-cursor {
+    animation: none;
+    opacity: 0.65;
+  }
 }
