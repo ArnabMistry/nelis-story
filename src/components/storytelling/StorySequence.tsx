@@ -207,17 +207,19 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       aria-live="polite"
     >
       <div className="flex w-full flex-1 items-center justify-center">
-        {currentLine && stage !== "complete" && (
-          <TypewriterText
-            key={currentLine.id}
-            text={currentLine.text}
-            revealedCount={revealedCount}
-            visible={isTextVisible}
-            fadeMs={fadeMs}
-            showCursor={stage === "typing" || stage === "holding"}
-            reducedMotion={reducedMotion}
-          />
-        )}
+        <div className="story-text-stage flex w-full max-w-[30ch] sm:max-w-[34ch] items-start justify-center">
+          {currentLine && stage !== "complete" && (
+            <TypewriterText
+              key={currentLine.id}
+              text={currentLine.text}
+              revealedCount={revealedCount}
+              visible={isTextVisible}
+              fadeMs={fadeMs}
+              showCursor={stage === "typing" || stage === "holding"}
+              reducedMotion={reducedMotion}
+            />
+          )}
+        </div>
       </div>
 
       <div
