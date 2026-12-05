@@ -1,8 +1,8 @@
 import { ANIMATION_TIMING } from "@/config/animation";
 
 /**
- * Computes the natural delay (in ms) before revealing the character at `index`,
- * adding subtle pauses after punctuation so pacing feels human rather than mechanical.
+ * Computes the natural delay (in ms) before revealing the next character,
+ * adding subtle pauses after punctuation and intentional line breaks.
  */
 export function getNextCharDelayMs(
   text: string,
@@ -16,6 +16,10 @@ export function getNextCharDelayMs(
 
   const prevChar = text[revealedCount - 1];
   const nextChar = text[revealedCount];
+
+  if (prevChar === "\n") {
+    return baseMs + ANIMATION_TIMING.periodPauseMs;
+  }
 
   if (prevChar === "." && nextChar === ".") {
     return baseMs + ANIMATION_TIMING.ellipsisDotPauseMs;

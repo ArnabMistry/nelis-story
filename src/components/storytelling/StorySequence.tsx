@@ -28,6 +28,7 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
   const [showSkip, setShowSkip] = useState(false);
 
   const currentLine = config.lines[lineIndex];
+  const fadeInMs = currentLine?.fadeInMs;
   const fadeMs = currentLine?.fadeMs ?? config.defaultFadeMs;
   const holdMs = currentLine?.holdMs ?? config.defaultHoldMs;
   const charsPerSecond =
@@ -49,6 +50,7 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     }
 
     if (stage === "blackout") {
+      const startDelayMs = currentLine.delayBeforeMs ?? config.initialDelayMs;
       const timer = window.setTimeout(() => {
         if (reducedMotion) {
           setRevealedCount(currentLine.text.length);
@@ -57,7 +59,7 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
           setRevealedCount(1);
           setStage("typing");
         }
-      }, config.initialDelayMs);
+      }, startDelayMs);
       return () => window.clearTimeout(timer);
     }
 
@@ -115,9 +117,11 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     }
 
     if (stage === "between") {
+      const nextIndex = lineIndex + 1;
+      const nextLine = config.lines[nextIndex];
+      const betweenDelayMs =
+        nextLine?.delayBeforeMs ?? config.betweenLinesDelayMs;
       const timer = window.setTimeout(() => {
-        const nextIndex = lineIndex + 1;
-        const nextLine = config.lines[nextIndex];
         setLineIndex(nextIndex);
         if (reducedMotion && nextLine) {
           setRevealedCount(nextLine.text.length);
@@ -126,7 +130,7 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
           setRevealedCount(1);
           setStage("typing");
         }
-      }, config.betweenLinesDelayMs);
+      }, betweenDelayMs);
       return () => window.clearTimeout(timer);
     }
   }, [
@@ -206,20 +210,19 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       aria-label="Opening story"
       aria-live="polite"
     >
-      <div className="flex w-full flex-1 items-center justify-center">
-        <div className="story-text-stage flex w-full max-w-[30ch] sm:max-w-[34ch] items-start justify-center">
-          {currentLine && stage !== "complete" && (
-            <TypewriterText
-              key={currentLine.id}
-              text={currentLine.text}
-              revealedCount={revealedCount}
-              visible={isTextVisible}
-              fadeMs={fadeMs}
-              showCursor={stage === "typing" || stage === "holding"}
-              reducedMotion={reducedMotion}
-            />
-          )}
-        </div>
+      <div className="story-line-anchor">
+        {currentLine && stage !== "complete" && (
+          <TypewriterText
+            key={currentLine.id}
+            text={currentLine.text}
+            revealedCount={revealedCount}
+            visible={isTextVisible}
+            fadeInMs={fadeInMs}
+            fadeMs={fadeMs}
+            showCursor={stage === "typing" || stage === "holding"}
+            reducedMotion={reducedMotion}
+          />
+        )}
       </div>
 
       <div

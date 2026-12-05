@@ -50,16 +50,30 @@ body {
   letter-spacing: 0.015em;
 }
 
-.story-text-stage {
+/*
+ * Fixed first-line vertical anchor:
+ * Positions the first line's vertical midpoint at 50% of the viewport height
+ * (top = 50% - half of one line height = 50% - 0.775em) so additional wrapped
+ * lines flow downward without shifting the initial line or using translateY(-50%).
+ */
+.story-line-anchor {
+  position: absolute;
+  box-sizing: border-box;
+  inset-inline: 0;
+  margin-inline: auto;
+  top: calc(50% - 0.775em);
+  width: 100%;
+  max-width: calc(30ch + 3rem);
+  padding-inline: max(1.5rem, env(safe-area-inset-left))
+    max(1.5rem, env(safe-area-inset-right));
   font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
   font-size: clamp(1.375rem, 4.8vw, 2.5rem);
   line-height: 1.55;
-  height: calc(4.5 * 1.55em);
 }
 
 @media (min-width: 640px) {
-  .story-text-stage {
-    height: calc(3.5 * 1.55em);
+  .story-line-anchor {
+    max-width: calc(34ch + 4rem);
   }
 }
 
