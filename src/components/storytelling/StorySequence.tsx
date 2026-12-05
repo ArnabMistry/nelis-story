@@ -1,0 +1,235 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ANIMATION_TIMING } from "@/config/animation";
+import { getNextCharDelayMs } from "@/lib/animation/typewriter";
+import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
+import type { StoryConfig } from "@/types/story";
+import { TypewriterText } from "./TypewriterText";
+
+type SequenceStage =
+  | "blackout"
+  | "typing"
+  | "holding"
+  | "fading"
+  | "between"
+  | "complete";
+
+interface StorySequenceProps {
+  config: StoryConfig;
+  onComplete: (skipped: boolean) => void;
+}
+
+export function StorySequence({ config, onComplete }: StorySequenceProps) {
+  const reducedMotion = usePrefersReducedMotion();
+  const [lineIndex, setLineIndex] = useState(0);
+  const [stage, setStage] = useState<SequenceStage>("blackout");
+  const [revealedCount, setRevealedCount] = useState(0);
+  const [showSkip, setShowSkip] = useState(false);
+
+  const currentLine = config.lines[lineIndex];
+  const fadeMs = currentLine?.fadeMs ?? config.defaultFadeMs;
+  const holdMs = currentLine?.holdMs ?? config.defaultHoldMs;
+  const charsPerSecond =
+    currentLine?.charsPerSecond ?? config.defaultCharsPerSecond;
+
+  // Reveal the discreet skip control only after the initial pure-black opening moment
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setShowSkip(true);
+    }, ANIMATION_TIMING.skipButtonDelayMs);
+
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Main sequential state machine
+  useEffect(() => {
+    if (!currentLine || stage === "complete") {
+      return;
+    }
+
+    if (stage === "blackout") {
+      const timer = window.setTimeout(() => {
+        if (reducedMotion) {
+          setRevealedCount(currentLine.text.length);
+          setStage("holding");
+        } else {
+          setRevealedCount(1);
+          setStage("typing");
+        }
+      }, config.initialDelayMs);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (stage === "typing") {
+      if (reducedMotion) {
+        const timer = window.setTimeout(() => {
+          setRevealedCount(currentLine.text.length);
+          setStage("holding");
+        }, 0);
+        return () => window.clearTimeout(timer);
+      }
+
+      if (revealedCount >= currentLine.text.length) {
+        const timer = window.setTimeout(() => {
+          setStage("holding");
+        }, 0);
+        return () => window.clearTimeout(timer);
+      }
+
+      const delay = getNextCharDelayMs(
+        currentLine.text,
+        revealedCount,
+        charsPerSecond
+      );
+      const timer = window.setTimeout(() => {
+        const nextCount = revealedCount + 1;
+        setRevealedCount(nextCount);
+        if (nextCount >= currentLine.text.length) {
+          setStage("holding");
+        }
+      }, delay);
+
+      return () => window.clearTimeout(timer);
+    }
+
+    if (stage === "holding") {
+      const effectiveHoldMs = reducedMotion ? Math.max(holdMs, 2200) : holdMs;
+      const timer = window.setTimeout(() => {
+        setStage("fading");
+      }, effectiveHoldMs);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (stage === "fading") {
+      const effectiveFadeMs = reducedMotion ? Math.min(fadeMs, 350) : fadeMs;
+      const timer = window.setTimeout(() => {
+        if (lineIndex < config.lines.length - 1) {
+          setStage("between");
+        } else {
+          setStage("complete");
+          onComplete(false);
+        }
+      }, effectiveFadeMs);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (stage === "between") {
+      const timer = window.setTimeout(() => {
+        const nextIndex = lineIndex + 1;
+        const nextLine = config.lines[nextIndex];
+        setLineIndex(nextIndex);
+        if (reducedMotion && nextLine) {
+          setRevealedCount(nextLine.text.length);
+          setStage("holding");
+        } else {
+          setRevealedCount(1);
+          setStage("typing");
+        }
+      }, config.betweenLinesDelayMs);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    charsPerSecond,
+    config.betweenLinesDelayMs,
+    config.initialDelayMs,
+    config.lines,
+    currentLine,
+    fadeMs,
+    holdMs,
+    lineIndex,
+    onComplete,
+    reducedMotion,
+    revealedCount,
+    stage,
+  ]);
+
+  const handleAdvance = useCallback(() => {
+    if (!currentLine) return;
+
+    if (stage === "blackout") {
+      if (reducedMotion) {
+        setRevealedCount(currentLine.text.length);
+        setStage("holding");
+      } else {
+        setRevealedCount(1);
+        setStage("typing");
+      }
+      return;
+    }
+
+    if (stage === "typing") {
+      setRevealedCount(currentLine.text.length);
+      setStage("holding");
+      return;
+    }
+
+    if (stage === "holding") {
+      setStage("fading");
+    }
+  }, [currentLine, reducedMotion, stage]);
+
+  const handleStageKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        handleAdvance();
+      }
+    },
+    [handleAdvance]
+  );
+
+  const handleSkip = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      setStage("complete");
+      onComplete(true);
+    },
+    [onComplete]
+  );
+
+  const isTextVisible = stage === "typing" || stage === "holding";
+
+  return (
+    <div
+      className="relative flex min-h-screen min-h-[100svh] w-full flex-col items-center justify-center story-safe-area cursor-pointer"
+      onClick={handleAdvance}
+      onKeyDown={handleStageKeyDown}
+      role="region"
+      aria-label="Opening story"
+      aria-live="polite"
+    >
+      <div className="flex w-full flex-1 items-center justify-center">
+        {currentLine && stage !== "complete" && (
+          <TypewriterText
+            key={currentLine.id}
+            text={currentLine.text}
+            revealedCount={revealedCount}
+            visible={isTextVisible}
+            fadeMs={fadeMs}
+            showCursor={stage === "typing" || stage === "holding"}
+            reducedMotion={reducedMotion}
+          />
+        )}
+      </div>
+
+      <div
+        className="pointer-events-none fixed inset-x-0 bottom-0 flex justify-center pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+      >
+        <button
+          type="button"
+          onClick={handleSkip}
+          className={`pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[11px] tracking-[0.22em] uppercase text-[#f5ede4]/40 transition-opacity duration-700 hover:text-[#f5ede4]/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full ${
+            showSkip && stage !== "complete"
+              ? "opacity-100"
+              : "opacity-0 pointer-events-none"
+          }`}
+          tabIndex={showSkip && stage !== "complete" ? 0 : -1}
+          aria-label="Skip opening narrative"
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+}
