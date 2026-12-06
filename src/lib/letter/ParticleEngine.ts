@@ -1,33 +1,23 @@
-import gsap from "gsap";
-import { ANIMATION_TIMING } from "@/config/animation";
 import type { ScreenOrigin } from "@/types/story";
-import type { TextTargetPoint } from "./TextTargetSampler";
-
-export type EngineStage =
-  | "idle"
-  | "launching"
-  | "anticipation"
-  | "firework"
-  | "letter-active"
-  | "resting";
-
-export interface AnchorBox {
-  docLeft: number;
-  docTop: number;
-}
-
-export interface TextWaveRequest {
-  sectionId: string;
-  targets: TextTargetPoint[];
-  anchor: AnchorBox;
-  durationMs: number;
-  maxAssigned?: number;
-  onFormationPeak?: () => void;
-  onWaveComplete?: () => void;
-}
-
-type Tone = TextTargetPoint["tone"];
-type ParticleRole = "free" | "firework" | "forming" | "ambient";
+import {
+  FireworkRaySystem,
+  FIREWORK_RAY_COUNT,
+  type RaySnapshot,
+} from "./FireworkRaySystem";
+import type {
+  CompiledSectionStrokes,
+  CompiledStroke,
+} from "./HandwritingPathSource";
+import {
+  WritingHead,
+  type HeadTrailEmitter,
+  type StrokeDrawCommit,
+  type WritingTone,
+} from "./WritingHead";
+import {
+  type WritingTask,
+  WritingTaskScheduler,
+} from "./WritingTaskScheduler";
 
 interface ColorRgb {
   r: number;
@@ -35,178 +25,109 @@ interface ColorRgb {
   b: number;
 }
 
-const PALETTE: Record<Tone, ColorRgb> = {
-  champagne: { r: 244, g: 220, b: 203 }, // #F4DCCB Champagne Light
-  ivory: { r: 245, g: 237, b: 228 },     // #F5EDE4 Warm Ivory
-  rose: { r: 216, g: 138, b: 155 },      // #D88A9B Muted Rose
-  crimson: { r: 178, g: 31, b: 59 },     // #B21F3B Stargazer Crimson
+const PALETTE: Record<WritingTone, ColorRgb> = {
+  champagne: { r: 244, g: 220, b: 203 }, // #F4DCCB
+  ivory: { r: 245, g: 237, b: 228 },     // #F5EDE4
+  rose: { r: 216, g: 138, b: 155 },      // #D88A9B
+  crimson: { r: 178, g: 31, b: 59 },     // #B21F3B
 };
 
-const TRAIL_LEN = 5;
+const HEAD_TONES: WritingTone[] = [
+  "champagne",
+  "rose",
+  "champagne",
+  "crimson",
+  "ivory",
+  "rose",
+  "champagne",
+  "rose",
+];
 
-interface PooledParticle {
-  role: ParticleRole;
+interface TrailingParticle {
+  active: boolean;
   x: number;
   y: number;
   vx: number;
   vy: number;
-  ax: number;
-  ay: number;
-  drag: number;
-  swirl: number;
   age: number;
   life: number;
   size: number;
-  alpha: number;
-  baseAlpha: number;
-  tone: Tone;
-  longTrail: boolean;
-  sparkle: boolean;
-  twinklePhase: number;
-  // Trailing ribbon points stored in preallocated arrays (no per-frame allocation)
-  trailX: Float32Array;
-  trailY: Float32Array;
-  trailCount: number;
-  // Target-formation fields (valid when role === "forming")
+  tone: WritingTone;
+}
+
+interface SectionInkOverlay {
   sectionId: string;
-  targetLx: number;
-  targetLy: number;
-  startX: number;
-  startY: number;
-  ctrlX: number;
-  ctrlY: number;
-  formDelay: number;
-  formDuration: number;
-  formElapsed: number;
-  settled: boolean;
+  strokes: StrokeDrawCommit[];
+  alpha: number;
+  fadingOut: boolean;
+}
+
+export interface SectionWriteRequest {
+  compiled: CompiledSectionStrokes;
+  targetDurationMs: number;
+  holdBeforeSettleMs: number;
+  isTitleOrHero: boolean;
+  onWritingComplete: () => void;
+}
+
+// Bounded trailer pool: ~12 trailing particles per head * 8 heads + headroom = 112 max
+const BOUNDED_TRAILER_POOL_SIZE = 112;
+
+function createTrailerSlot(): TrailingParticle {
+  return {
+    active: false,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    age: 0,
+    life: 0.45,
+    size: 1.1,
+    tone: "champagne",
+  };
 }
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function easeOutCubic(t: number): number {
-  const k = clamp(t, 0, 1);
-  return 1 - Math.pow(1 - k, 3);
-}
-
-function easeInOutCubic(t: number): number {
-  const k = clamp(t, 0, 1);
-  return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-}
-
-export function computeAdaptiveParticleBudget(): number {
-  if (typeof window === "undefined") return 320;
-  const width = window.innerWidth;
-  const dpr = window.devicePixelRatio || 1;
-  const cores =
-    typeof navigator !== "undefined" && navigator.hardwareConcurrency
-      ? navigator.hardwareConcurrency
-      : 4;
-
-  if (width < 768) {
-    if (cores <= 4 || dpr <= 1.25 || width <= 340) {
-      return 190; // Low-end mobile budget (120–220)
-    }
-    return 360; // Standard mobile budget (250–450)
-  }
-
-  return 580; // Desktop budget (450–700)
-}
-
-function createPooledParticle(): PooledParticle {
-  return {
-    role: "free",
-    x: 0,
-    y: 0,
-    vx: 0,
-    vy: 0,
-    ax: 0,
-    ay: 0,
-    drag: 1.5,
-    swirl: 0,
-    age: 0,
-    life: 1,
-    size: 1.5,
-    alpha: 0,
-    baseAlpha: 0.85,
-    tone: "champagne",
-    longTrail: false,
-    sparkle: false,
-    twinklePhase: Math.random() * Math.PI * 2,
-    trailX: new Float32Array(TRAIL_LEN),
-    trailY: new Float32Array(TRAIL_LEN),
-    trailCount: 0,
-    sectionId: "",
-    targetLx: 0,
-    targetLy: 0,
-    startX: 0,
-    startY: 0,
-    ctrlX: 0,
-    ctrlY: 0,
-    formDelay: 0,
-    formDuration: 0.7,
-    formElapsed: 0,
-    settled: false,
-  };
-}
-
+/**
+ * Single Canvas 2D engine coordinating:
+ * 1) Spark launch from heart center -> 2) Eight-ray radial firework ->
+ * 3) Seamless transformation of the 8 ray tips into 8 coordinated writing heads ->
+ * 4) Real single-line cursive stroke tracing & progressive ink settle into HTML typography.
+ */
 export class ParticleEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private pool: PooledParticle[];
-  private budget: number;
-  private dpr = 1;
   private width = 0;
   private height = 0;
+  private dpr = 1;
   private scrollY = 0;
-
-  private stage: EngineStage = "idle";
   private reducedMotion = false;
+  private destroyed = false;
 
-  // Spark & firework state driven smoothly by GSAP tweens
-  private sparkState = {
-    x: 0,
-    y: 0,
-    alpha: 0,
-    scale: 1,
-    trailGlow: 0,
-  };
-  private sparkHistory: Array<{ x: number; y: number }> = [];
-  private ringState = {
-    x: 0,
-    y: 0,
-    radius: 0,
-    maxRadius: 180,
-    alpha: 0,
-  };
-  private flashState = {
-    x: 0,
-    y: 0,
-    radius: 140,
-    alpha: 0,
-  };
+  private raySystem = new FireworkRaySystem();
+  private scheduler = new WritingTaskScheduler(FIREWORK_RAY_COUNT);
+  private heads: WritingHead[];
+  private trailers: TrailingParticle[];
+  private trailerCursor = 0;
 
-  private sectionAnchors = new Map<string, AnchorBox>();
-  private activeWave: {
+  /** Only active / freshly-settled section strokes live here; dissolved sections are pruned. */
+  private inkSections = new Map<string, SectionInkOverlay>();
+
+  private activeBatchRun: {
     sectionId: string;
-    durationSec: number;
-    elapsedSec: number;
-    peakFired: boolean;
-    completeFired: boolean;
-    onFormationPeak?: () => void;
-    onWaveComplete?: () => void;
+    batches: WritingTask[][];
+    batchIndex: number;
+    holdSec: number;
+    holdingAfterWrite: boolean;
+    holdElapsed: number;
+    onWritingComplete: () => void;
   } | null = null;
 
-  private timeline: gsap.core.Timeline | null = null;
   private rafId = 0;
   private lastNow = 0;
-  private totalTime = 0;
-  private destroyed = false;
 
   constructor(canvas: HTMLCanvasElement, reducedMotion: boolean) {
     const ctx = canvas.getContext("2d");
@@ -217,8 +138,15 @@ export class ParticleEngine {
     this.canvas = canvas;
     this.ctx = ctx;
     this.reducedMotion = reducedMotion;
-    this.budget = computeAdaptiveParticleBudget();
-    this.pool = Array.from({ length: this.budget }, createPooledParticle);
+
+    this.heads = Array.from(
+      { length: FIREWORK_RAY_COUNT },
+      (_, i) => new WritingHead(i, HEAD_TONES[i % HEAD_TONES.length])
+    );
+    this.trailers = Array.from(
+      { length: BOUNDED_TRAILER_POOL_SIZE },
+      createTrailerSlot
+    );
 
     this.handleResize();
     this.scrollY = typeof window !== "undefined" ? window.scrollY : 0;
@@ -228,22 +156,6 @@ export class ParticleEngine {
       window.addEventListener("scroll", this.handleScroll, { passive: true });
       document.addEventListener("visibilitychange", this.handleVisibility);
     }
-  }
-
-  public setReducedMotion(reduced: boolean): void {
-    this.reducedMotion = reduced;
-  }
-
-  public getPoolSize(): number {
-    return this.budget;
-  }
-
-  public getViewportSize(): { width: number; height: number } {
-    return { width: this.width, height: this.height };
-  }
-
-  public updateSectionAnchor(sectionId: string, anchor: AnchorBox): void {
-    this.sectionAnchors.set(sectionId, anchor);
   }
 
   private handleScroll = (): void => {
@@ -267,452 +179,194 @@ export class ParticleEngine {
         window.cancelAnimationFrame(this.rafId);
         this.rafId = 0;
       }
-      this.timeline?.pause();
+      this.raySystem.pause();
     } else {
-      this.timeline?.resume();
+      this.raySystem.resume();
       this.ensureLoop();
     }
   };
 
   private ensureLoop(): void {
-    if (this.destroyed || this.rafId || (typeof document !== "undefined" && document.hidden)) {
+    if (
+      this.destroyed ||
+      this.rafId ||
+      (typeof document !== "undefined" && document.hidden)
+    ) {
       return;
     }
     this.lastNow = performance.now();
     this.rafId = window.requestAnimationFrame(this.tick);
   }
 
-  /**
-   * Launches the luminous spark from the exact SVG heart center, executes
-   * the anticipation pause, erupts into the celestial Stargazer firework, and notifies
-   * when firework expansion reaches the moment to transition into letter formation.
-   */
-  public launchHeartFirework(
+  private emitTrailer: HeadTrailEmitter = (x, y, vx, vy, tone) => {
+    const slot = this.trailers[this.trailerCursor];
+    this.trailerCursor = (this.trailerCursor + 1) % this.trailers.length;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.age = 0;
+    slot.life = 0.28 + Math.random() * 0.24;
+    slot.size = 0.8 + Math.random() * 0.85;
+    slot.tone = tone;
+  };
+
+  private createCommit = (
+    sectionId: string,
+    stroke: CompiledStroke,
+    tone: WritingTone
+  ): StrokeDrawCommit => {
+    let overlay = this.inkSections.get(sectionId);
+    if (!overlay) {
+      overlay = {
+        sectionId,
+        strokes: [],
+        alpha: 1,
+        fadingOut: false,
+      };
+      this.inkSections.set(sectionId, overlay);
+    }
+    const commit: StrokeDrawCommit = {
+      sectionId,
+      stroke,
+      drawnDistance: 0,
+      completed: false,
+      tone,
+    };
+    overlay.strokes.push(commit);
+    return commit;
+  };
+
+  public launchEightRayFirework(
     origin: ScreenOrigin,
     callbacks: {
-      onLaunchPeak?: () => void;
       onExplosionStart?: () => void;
-      onReadyForLetter?: () => void;
+      onRaysReadyForWriting?: () => void;
     }
   ): void {
     if (this.destroyed) return;
-    this.timeline?.kill();
-
-    const startX = clamp(origin.x, 24, Math.max(24, this.width - 24));
-    const startY = clamp(origin.y, 40, Math.max(40, this.height - 24));
-    const apexX = this.width * 0.5;
-    const apexY = clamp(this.height * 0.27, 96, 235);
-
-    this.sparkHistory = [];
-    this.resetPool();
-
-    if (this.reducedMotion) {
-      this.stage = "firework";
-      this.flashState = { x: apexX, y: apexY, radius: 75, alpha: 0 };
-      this.ringState = {
-        x: apexX,
-        y: apexY,
-        radius: 10,
-        maxRadius: Math.min(this.width, this.height) * 0.24,
-        alpha: 0,
-      };
-
-      const tl = gsap.timeline();
-      this.timeline = tl;
-
-      tl.to(this.flashState, {
-        alpha: 0.42,
-        duration: 0.28,
-        ease: "power2.out",
-      })
-        .to(
-          this.ringState,
-          {
-            radius: this.ringState.maxRadius,
-            alpha: 0.28,
-            duration: 0.5,
-            ease: "power2.out",
-          },
-          "<"
-        )
-        .call(() => callbacks.onExplosionStart?.(), [], 0.15)
-        .call(() => callbacks.onReadyForLetter?.(), [], 0.36)
-        .to([this.flashState, this.ringState], {
-          alpha: 0,
-          duration: 0.38,
-          ease: "power2.inOut",
-        });
-
-      this.ensureLoop();
-      return;
-    }
-
-    const launchSec = ANIMATION_TIMING.sparkLaunchMs / 1000;
-    const pauseSec = ANIMATION_TIMING.fireworkAnticipationMs / 1000;
-    const readyDelaySec =
-      (ANIMATION_TIMING.fireworkExplosionMs * 0.72) / 1000;
-
-    this.stage = "launching";
-    this.sparkState = {
-      x: startX,
-      y: startY,
-      alpha: 0,
-      scale: 0.9,
-      trailGlow: 0.4,
-    };
-
-    const proxy = { t: 0 };
-    const ctrlX = lerp(startX, apexX, 0.5) + clamp(this.width * 0.04, 10, 26);
-    const ctrlY = lerp(startY, apexY, 0.48);
-
-    const tl = gsap.timeline();
-    this.timeline = tl;
-
-    // Stage 1: Spark emergence & elegant curved ascent
-    tl.to(this.sparkState, {
-      alpha: 1,
-      scale: 1.12,
-      trailGlow: 1,
-      duration: Math.min(0.24, launchSec * 0.3),
-      ease: "power2.out",
-    });
-
-    tl.to(
-      proxy,
+    this.raySystem.launchAndExplode(
+      origin,
+      this.width,
+      this.height,
+      this.reducedMotion,
       {
-        t: 1,
-        duration: launchSec,
-        ease: "power2.in",
-        onUpdate: () => {
-          const p = proxy.t;
-          const m = 1 - p;
-          const nx = m * m * startX + 2 * m * p * ctrlX + p * p * apexX;
-          const ny = m * m * startY + 2 * m * p * ctrlY + p * p * apexY;
-          this.sparkState.x = nx;
-          this.sparkState.y = ny;
-
-          this.sparkHistory.push({ x: nx, y: ny });
-          if (this.sparkHistory.length > 26) {
-            this.sparkHistory.shift();
+        onExplosionStart: callbacks.onExplosionStart,
+        onPeakHandoff: (snapshots: RaySnapshot[]) => {
+          for (let i = 0; i < this.heads.length; i++) {
+            const snap = snapshots[i];
+            if (snap) {
+              this.heads[i].seedFromRay(
+                snap.x,
+                snap.y,
+                snap.vx,
+                snap.vy,
+                snap.tone,
+                snap.historyX,
+                snap.historyY,
+                snap.historyCount
+              );
+            }
           }
-
-          if (p > 0.08 && Math.random() < 0.72) {
-            this.spawnLaunchEmber(nx, ny);
-          }
+          callbacks.onRaysReadyForWriting?.();
         },
-      },
-      0
+      }
     );
-
-    // Stage 2: Brief anticipation pause at upper sky
-    tl.call(() => {
-      this.stage = "anticipation";
-      callbacks.onLaunchPeak?.();
-    });
-    tl.to(this.sparkState, {
-      scale: 0.78,
-      alpha: 0.92,
-      duration: pauseSec,
-      ease: "sine.inOut",
-    });
-
-    // Stage 3: Big Stargazer Firework Explosion
-    tl.call(() => {
-      this.stage = "firework";
-      this.sparkState.alpha = 0;
-      this.sparkHistory.length = 0;
-      this.triggerFireworkExplosion(apexX, apexY);
-      callbacks.onExplosionStart?.();
-    });
-
-    tl.to(
-      this.flashState,
-      {
-        alpha: 0,
-        radius: Math.min(this.width, this.height) * 0.34,
-        duration: 0.62,
-        ease: "power3.out",
-      },
-      ">0"
-    );
-
-    tl.to(
-      this.ringState,
-      {
-        radius: this.ringState.maxRadius,
-        duration: 0.88,
-        ease: "power2.out",
-      },
-      "<"
-    );
-
-    tl.to(
-      this.ringState,
-      {
-        alpha: 0,
-        duration: 0.56,
-        ease: "power2.in",
-      },
-      "<0.24"
-    );
-
-    // Stage 4 Signal: Begin flowing particles into the Title while explosion trails shimmer
-    tl.call(
-      () => {
-        this.stage = "letter-active";
-        callbacks.onReadyForLetter?.();
-      },
-      [],
-      `>-${Math.max(0.15, 0.88 - readyDelaySec)}`
-    );
-
     this.ensureLoop();
   }
 
-  private triggerFireworkExplosion(ox: number, oy: number): void {
-    const spreadScale = clamp(Math.min(this.width, this.height) / 420, 0.72, 1.35);
-
-    this.flashState = {
-      x: ox,
-      y: oy,
-      radius: 56 * spreadScale,
-      alpha: 0.94,
-    };
-
-    this.ringState = {
-      x: ox,
-      y: oy,
-      radius: 8,
-      maxRadius: Math.min(this.width * 0.44, this.height * 0.32),
-      alpha: 0.58,
-    };
-
-    // Keep particle spread safely within the visible viewport
-    const maxHorizReach = Math.max(120, this.width * 0.46);
-    const maxSpeedLimit = maxHorizReach * 1.65;
-
-    for (let i = 0; i < this.pool.length; i++) {
-      const p = this.pool[i];
-      p.role = "firework";
-      p.x = ox + (Math.random() - 0.5) * 4;
-      p.y = oy + (Math.random() - 0.5) * 4;
-      p.trailCount = 0;
-
-      // Blend concentric crown + inner bouquet burst (avoid uniform spoke lines)
-      const angle = Math.random() * Math.PI * 2;
-      const layerRoll = Math.random();
-      const baseSpeed =
-        layerRoll < 0.25
-          ? 52 + Math.random() * 88 // Delicate inner heart core
-          : layerRoll < 0.78
-            ? 128 + Math.random() * 145 // Main luminous Stargazer petals
-            : 230 + Math.random() * 115; // Distant graceful streamers
-
-      const speed = Math.min(maxSpeedLimit, baseSpeed * spreadScale);
-      p.vx = Math.cos(angle) * speed;
-      p.vy = Math.sin(angle) * speed - 18;
-      p.ax = (Math.random() - 0.5) * 14;
-      p.ay = 26 + Math.random() * 28; // Restrained midnight gravity
-      p.drag = 1.15 + Math.random() * 0.85;
-      p.swirl = (Math.random() < 0.5 ? 1 : -1) * (0.25 + Math.random() * 0.85);
-
-      p.age = 0;
-      p.life = 1.85 + Math.random() * 1.45;
-      p.size = layerRoll < 0.2 ? 0.95 + Math.random() * 0.7 : 1.15 + Math.random() * 1.45;
-      p.baseAlpha = 0.72 + Math.random() * 0.28;
-      p.alpha = p.baseAlpha;
-      p.longTrail = layerRoll >= 0.76 && i % 2 === 0;
-      p.sparkle = i % 5 === 0;
-
-      const colorRoll = Math.random();
-      if (colorRoll < 0.42) {
-        p.tone = "champagne";
-      } else if (colorRoll < 0.68) {
-        p.tone = "ivory";
-      } else if (colorRoll < 0.9) {
-        p.tone = "rose";
-      } else {
-        p.tone = "crimson";
-      }
+  /**
+   * Transitions the 8 writing heads seamlessly onto the ordered strokes of a letter section.
+   */
+  public writeSectionWithEightHeads(request: SectionWriteRequest): void {
+    if (this.destroyed || this.reducedMotion) {
+      request.onWritingComplete();
+      return;
     }
+
+    const { compiled, targetDurationMs, holdBeforeSettleMs, isTitleOrHero } =
+      request;
+    const batches = this.scheduler.buildSectionBatches(
+      compiled,
+      targetDurationMs / 1000,
+      isTitleOrHero
+    );
+
+    if (batches.length === 0) {
+      request.onWritingComplete();
+      return;
+    }
+
+    // Create fresh ink layer for this section
+    this.inkSections.set(compiled.sectionId, {
+      sectionId: compiled.sectionId,
+      strokes: [],
+      alpha: 1,
+      fadingOut: false,
+    });
+
+    this.activeBatchRun = {
+      sectionId: compiled.sectionId,
+      batches,
+      batchIndex: 0,
+      holdSec: holdBeforeSettleMs / 1000,
+      holdingAfterWrite: false,
+      holdElapsed: 0,
+      onWritingComplete: request.onWritingComplete,
+    };
+
+    this.assignBatchToHeads(batches[0], isTitleOrHero ? 0.38 : 0.16);
+    this.ensureLoop();
   }
 
-  private spawnLaunchEmber(x: number, y: number): void {
-    for (let i = 0; i < this.pool.length; i++) {
-      const p = this.pool[i];
-      if (p.role === "free") {
-        p.role = "ambient";
-        p.x = x + (Math.random() - 0.5) * 5;
-        p.y = y + (Math.random() - 0.5) * 5;
-        p.vx = (Math.random() - 0.5) * 26;
-        p.vy = 22 + Math.random() * 34;
-        p.ax = 0;
-        p.ay = 14;
-        p.drag = 1.4;
-        p.swirl = 0;
-        p.age = 0;
-        p.life = 0.45 + Math.random() * 0.45;
-        p.size = 0.9 + Math.random() * 1.1;
-        p.baseAlpha = 0.65;
-        p.alpha = p.baseAlpha;
-        p.tone = Math.random() < 0.35 ? "crimson" : "champagne";
-        p.longTrail = false;
-        p.sparkle = false;
-        p.trailCount = 0;
-        return;
-      }
+  /**
+   * Begins softly fading temporary glowing calligraphy strokes once the Cormorant Garamond HTML
+   * text has settled cleanly underneath.
+   */
+  public fadeOutSectionInk(sectionId: string): void {
+    const overlay = this.inkSections.get(sectionId);
+    if (overlay) {
+      overlay.fadingOut = true;
     }
   }
 
   /**
-   * Transitions live firework / ambient particles smoothly into a wave forming the
-   * requested letter section's glyph coordinates, recycling pool slots without allocation.
+   * Immediately parks all 8 heads and dissolves temporary ink strokes & trails (used on Skip reveal).
    */
-  public startTextWave(request: TextWaveRequest): void {
-    if (this.destroyed || this.reducedMotion) {
-      request.onFormationPeak?.();
-      request.onWaveComplete?.();
-      return;
+  public skipAllWriting(): void {
+    this.raySystem.stop();
+    this.activeBatchRun = null;
+    for (let i = 0; i < this.heads.length; i++) {
+      this.heads[i].parkQuietly();
     }
+    this.inkSections.forEach((overlay) => {
+      overlay.fadingOut = true;
+    });
+  }
 
-    const { sectionId, targets, anchor, durationMs } = request;
-    this.sectionAnchors.set(sectionId, anchor);
-
-    if (targets.length === 0) {
-      request.onFormationPeak?.();
-      request.onWaveComplete?.();
-      return;
-    }
-
-    const maxAssigned = Math.min(
-      targets.length,
-      request.maxAssigned ?? Math.floor(this.pool.length * 0.86)
+  private assignBatchToHeads(
+    tasks: WritingTask[],
+    glideDurationSec: number
+  ): void {
+    const assignment = this.scheduler.matchRaysToTasks(
+      this.heads.map((h) => ({ x: h.x, y: h.y })),
+      tasks,
+      this.scrollY
     );
-    const waveSec = Math.max(0.45, durationMs / 1000);
 
-    // Gather reusable candidate indices: prefer active firework/ambient particles first, then free slots, then settled previous waves
-    const candidateIndices: number[] = [];
-    for (let i = 0; i < this.pool.length; i++) {
-      if (this.pool[i].role === "firework") candidateIndices.push(i);
-    }
-    for (let i = 0; i < this.pool.length; i++) {
-      if (this.pool[i].role === "ambient") candidateIndices.push(i);
-    }
-    for (let i = 0; i < this.pool.length; i++) {
-      if (this.pool[i].role === "free") candidateIndices.push(i);
-    }
-    for (let i = 0; i < this.pool.length; i++) {
-      if (this.pool[i].role === "forming" && this.pool[i].settled) {
-        candidateIndices.push(i);
+    for (let i = 0; i < this.heads.length; i++) {
+      const taskIdx = assignment[i];
+      if (taskIdx >= 0 && tasks[taskIdx]) {
+        this.heads[i].assignTask(
+          tasks[taskIdx],
+          glideDurationSec,
+          this.scrollY,
+          this.createCommit
+        );
+      } else {
+        this.heads[i].parkQuietly();
       }
-    }
-
-    const assignCount = Math.min(maxAssigned, candidateIndices.length);
-    const targetStride = targets.length / assignCount;
-    const isInitialTitleWave = this.activeWave === null && sectionId === "letter-title";
-
-    for (let k = 0; k < assignCount; k++) {
-      const p = this.pool[candidateIndices[k]];
-      const target =
-        targets[Math.min(targets.length - 1, Math.floor(k * targetStride))];
-
-      const destX = anchor.docLeft + target.lx;
-      const destY = anchor.docTop - this.scrollY + target.ly;
-
-      // If this slot had no visible on-screen motion yet (recycled free/old settled slot),
-      // seed it gracefully right above/around the target word field rather than snapping from (0,0)
-      if (p.role === "free" || p.alpha < 0.08) {
-        p.x = destX + (Math.random() - 0.5) * Math.min(120, this.width * 0.28);
-        p.y =
-          destY -
-          (28 + Math.random() * 68) +
-          (Math.random() - 0.5) * 26;
-        p.alpha = 0.04;
-      }
-
-      p.role = "forming";
-      p.sectionId = sectionId;
-      p.targetLx = target.lx;
-      p.targetLy = target.ly;
-      p.startX = p.x;
-      p.startY = p.y;
-
-      // Smooth arc control point avoids chaotic straight line crossings
-      const dx = destX - p.startX;
-      const dy = destY - p.startY;
-      const archBias = (k % 2 === 0 ? 1 : -1) * Math.min(34, Math.hypot(dx, dy) * 0.14);
-      p.ctrlX = (p.startX + destX) * 0.5 - dy * 0.08 + archBias * 0.35;
-      p.ctrlY = (p.startY + destY) * 0.5 - Math.abs(dx) * 0.06 - 14;
-
-      const staggerWindow = isInitialTitleWave ? waveSec * 0.42 : waveSec * 0.46;
-      p.formDelay = target.progress * staggerWindow;
-      p.formDuration = waveSec - p.formDelay;
-      p.formElapsed = 0;
-      p.settled = false;
-      p.tone = target.tone;
-      p.baseAlpha = 0.88;
-      p.size = isInitialTitleWave ? 1.3 + Math.random() * 0.85 : 1.15 + Math.random() * 0.7;
-      p.longTrail = false;
-      p.sparkle = false;
-      p.trailCount = 0;
-    }
-
-    // Any remaining firework particles drift slowly away like distant midnight fireflies
-    for (let i = 0; i < this.pool.length; i++) {
-      const p = this.pool[i];
-      if (p.role === "firework") {
-        p.role = "ambient";
-        p.vx *= 0.28;
-        p.vy = -8 - Math.random() * 14;
-        p.ay = 4;
-        p.drag = 0.8;
-        p.age = 0;
-        p.life = 1.4 + Math.random() * 1.1;
-      }
-    }
-
-    this.stage = "letter-active";
-    this.activeWave = {
-      sectionId,
-      durationSec: waveSec,
-      elapsedSec: 0,
-      peakFired: false,
-      completeFired: false,
-      onFormationPeak: request.onFormationPeak,
-      onWaveComplete: request.onWaveComplete,
-    };
-
-    this.ensureLoop();
-  }
-
-  /** Gently dissolves all active particle formations when reader skips remaining animations. */
-  public disperseQuietly(): void {
-    this.timeline?.kill();
-    this.activeWave = null;
-    this.sparkState.alpha = 0;
-    this.ringState.alpha = 0;
-    this.flashState.alpha = 0;
-
-    for (let i = 0; i < this.pool.length; i++) {
-      const p = this.pool[i];
-      if (p.role !== "free") {
-        p.role = "ambient";
-        p.vx = (Math.random() - 0.5) * 18;
-        p.vy = -12 - Math.random() * 18;
-        p.ay = 0;
-        p.drag = 1.1;
-        p.age = 0;
-        p.life = 0.55 + Math.random() * 0.45;
-      }
-    }
-    this.stage = "resting";
-  }
-
-  private resetPool(): void {
-    for (let i = 0; i < this.pool.length; i++) {
-      this.pool[i].role = "free";
-      this.pool[i].alpha = 0;
-      this.pool[i].trailCount = 0;
     }
   }
 
@@ -724,182 +378,140 @@ export class ParticleEngine {
 
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastNow) / 1000));
     this.lastNow = now;
-    this.totalTime += dt;
 
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Render Spark Trail & Core (Scene 1 + Anticipation)
-    if (this.sparkState.alpha > 0.01) {
-      this.renderSpark(ctx);
-    }
+    // 1. Update Phase 1 & 2 (spark + 8 radial rays)
+    const raysRunning = this.raySystem.step(dt, this.emitTrailer);
 
-    // 2. Render Central Flash & Expanding Luminous Ring (Scene 2)
-    if (this.flashState.alpha > 0.005) {
-      this.renderCentralFlash(ctx);
-    }
-    if (this.ringState.alpha > 0.005) {
-      this.renderLuminousRing(ctx);
-    }
-
-    // 3. Advance active text-wave progress & fire peak/completion callbacks cleanly
-    if (this.activeWave) {
-      this.activeWave.elapsedSec += dt;
-      const ratio = this.activeWave.elapsedSec / this.activeWave.durationSec;
-
-      if (!this.activeWave.peakFired && ratio >= 0.74) {
-        this.activeWave.peakFired = true;
-        this.activeWave.onFormationPeak?.();
+    // 2. Step all 8 writing heads
+    let headsRunning = false;
+    let allHeadsIdleForBatch = true;
+    for (let i = 0; i < this.heads.length; i++) {
+      const head = this.heads[i];
+      if (head.step(dt, this.scrollY, this.emitTrailer, this.createCommit)) {
+        headsRunning = true;
       }
-      if (!this.activeWave.completeFired && ratio >= 1.04) {
-        this.activeWave.completeFired = true;
-        const doneCb = this.activeWave.onWaveComplete;
-        this.activeWave = null;
-        doneCb?.();
+      if (!head.isDone()) {
+        allHeadsIdleForBatch = false;
       }
     }
 
-    // 4. Update & render bounded particle pool
-    let activeCount = 0;
-    for (let i = 0; i < this.pool.length; i++) {
-      const p = this.pool[i];
-      if (p.role === "free") continue;
-
-      if (p.role === "firework" || p.role === "ambient") {
-        p.age += dt;
-        if (p.age >= p.life) {
-          p.role = "free";
-          p.alpha = 0;
-          continue;
+    // 3. Advance batch writing queue within the current section
+    if (this.activeBatchRun) {
+      if (this.activeBatchRun.holdingAfterWrite) {
+        this.activeBatchRun.holdElapsed += dt;
+        if (this.activeBatchRun.holdElapsed >= this.activeBatchRun.holdSec) {
+          const done = this.activeBatchRun.onWritingComplete;
+          this.activeBatchRun = null;
+          done();
         }
-
-        // Store trail history before stepping position
-        this.pushTrailPoint(p, p.x, p.y);
-
-        // Curved swirl impulse perpendicular to velocity
-        if (p.swirl !== 0) {
-          const svx = -p.vy * p.swirl * dt * 0.45;
-          const svy = p.vx * p.swirl * dt * 0.45;
-          p.vx += svx;
-          p.vy += svy;
-          p.swirl *= Math.exp(-0.9 * dt);
-        }
-
-        const dragFactor = Math.exp(-p.drag * dt);
-        p.vx = (p.vx + p.ax * dt) * dragFactor;
-        p.vy = (p.vy + p.ay * dt) * dragFactor;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-
-        const lifeNorm = p.age / p.life;
-        let fade = 1 - Math.pow(lifeNorm, 1.85);
-        if (p.role === "ambient") {
-          fade = Math.sin(lifeNorm * Math.PI) * 0.65;
-        } else if (p.sparkle) {
-          fade *=
-            0.55 + 0.45 * Math.sin(this.totalTime * 16 + p.twinklePhase);
-        }
-
-        p.alpha = clamp(p.baseAlpha * fade, 0, 1);
-        if (p.alpha > 0.012) {
-          this.drawParticle(ctx, p);
-        }
-        activeCount++;
-      } else if (p.role === "forming") {
-        p.formElapsed += dt;
-        const anchor = this.sectionAnchors.get(p.sectionId);
-        if (!anchor) {
-          p.role = "free";
-          continue;
-        }
-
-        const targetX = anchor.docLeft + p.targetLx;
-        const targetY = anchor.docTop - this.scrollY + p.targetLy;
-
-        if (p.formElapsed < p.formDelay) {
-          // Gently shimmer while awaiting left-to-right sweep turn
-          p.x += Math.sin(this.totalTime * 2.2 + p.twinklePhase) * 0.14;
-          p.y += Math.cos(this.totalTime * 1.9 + p.twinklePhase) * 0.12;
-          p.alpha = lerp(p.alpha, 0.34, dt * 4);
+      } else if (allHeadsIdleForBatch) {
+        const nextIdx = this.activeBatchRun.batchIndex + 1;
+        if (nextIdx < this.activeBatchRun.batches.length) {
+          this.activeBatchRun.batchIndex = nextIdx;
+          this.assignBatchToHeads(this.activeBatchRun.batches[nextIdx], 0.14);
         } else {
-          const moveT = clamp(
-            (p.formElapsed - p.formDelay) / Math.max(0.24, p.formDuration * 0.72),
-            0,
-            1
-          );
-          const eased = easeInOutCubic(moveT);
-          const m = 1 - eased;
-
-          this.pushTrailPoint(p, p.x, p.y);
-
-          p.x = m * m * p.startX + 2 * m * eased * p.ctrlX + eased * eased * targetX;
-          p.y = m * m * p.startY + 2 * m * eased * p.ctrlY + eased * eased * targetY;
-
-          if (moveT >= 1) {
-            p.settled = true;
-            // Dissolve particles out gracefully right as crisp Cormorant Garamond HTML takes over
-            const postSettle = p.formElapsed - p.formDelay - p.formDuration * 0.72;
-            const settleFade = 1 - clamp(postSettle / 0.48, 0, 1);
-            p.alpha = p.baseAlpha * settleFade;
-            if (settleFade <= 0.02) {
-              p.role = "free";
-              p.alpha = 0;
-              continue;
-            }
-          } else {
-            p.alpha = lerp(p.alpha, p.baseAlpha, dt * 8);
-          }
+          this.activeBatchRun.holdingAfterWrite = true;
+          this.activeBatchRun.holdElapsed = 0;
         }
-
-        if (p.alpha > 0.012) {
-          this.drawParticle(ctx, p, p.settled ? 0.55 : 0.85);
-        }
-        activeCount++;
       }
     }
 
-    const stillRunning =
-      activeCount > 0 ||
-      this.activeWave !== null ||
-      this.sparkState.alpha > 0.01 ||
-      this.flashState.alpha > 0.005 ||
-      this.ringState.alpha > 0.005 ||
-      this.stage === "launching" ||
-      this.stage === "anticipation";
+    // 4. Render active handwritten light strokes & prune settled layers
+    let inkActive = false;
+    this.inkSections.forEach((overlay, id) => {
+      if (overlay.fadingOut) {
+        overlay.alpha = Math.max(0, overlay.alpha - dt * 1.45);
+        if (overlay.alpha <= 0.01) {
+          this.inkSections.delete(id);
+          return;
+        }
+      }
+      if (overlay.alpha > 0.01) {
+        inkActive = true;
+        this.renderInkOverlay(ctx, overlay);
+      }
+    });
 
-    if (stillRunning) {
+    // 5. Render Phase 1 spark & Phase 2 radial flash + ring + 8 radial ray streamers
+    this.renderFireworkLayer(ctx);
+
+    // 6. Render 8 luminous writing nibs and their moving trails
+    for (let i = 0; i < this.heads.length; i++) {
+      const head = this.heads[i];
+      if (head.alpha > 0.01) {
+        this.renderStreamTipAndHistory(
+          ctx,
+          head.x,
+          head.y,
+          head.historyX,
+          head.historyY,
+          head.historyCount,
+          head.tone,
+          head.alpha,
+          head.state === "writing" ? 1 : 0.92
+        );
+      }
+    }
+
+    // 7. Update & render bounded trailing particles
+    let trailersActive = false;
+    for (let i = 0; i < this.trailers.length; i++) {
+      const tp = this.trailers[i];
+      if (!tp.active) continue;
+      tp.age += dt;
+      if (tp.age >= tp.life) {
+        tp.active = false;
+        continue;
+      }
+
+      trailersActive = true;
+      tp.vx *= Math.exp(-2.1 * dt);
+      tp.vy = (tp.vy + 14 * dt) * Math.exp(-2.1 * dt);
+      tp.x += tp.vx * dt;
+      tp.y += tp.vy * dt;
+
+      const fade = 1 - tp.age / tp.life;
+      const c = PALETTE[tp.tone];
+      const alpha = fade * fade * 0.72;
+      if (alpha > 0.012) {
+        ctx.fillStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${alpha * 0.35})`;
+        ctx.beginPath();
+        ctx.arc(tp.x, tp.y, tp.size * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(255, 248, 240, ${alpha * 0.85})`;
+        ctx.beginPath();
+        ctx.arc(tp.x, tp.y, tp.size * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (
+      raysRunning ||
+      headsRunning ||
+      inkActive ||
+      trailersActive ||
+      this.activeBatchRun !== null
+    ) {
       this.rafId = window.requestAnimationFrame(this.tick);
     } else {
       this.rafId = 0;
-      if (this.stage === "resting" || this.stage === "letter-active") {
-        this.stage = "idle";
-      }
     }
   };
 
-  private pushTrailPoint(p: PooledParticle, x: number, y: number): void {
-    for (let i = TRAIL_LEN - 1; i > 0; i--) {
-      p.trailX[i] = p.trailX[i - 1];
-      p.trailY[i] = p.trailY[i - 1];
-    }
-    p.trailX[0] = x;
-    p.trailY[0] = y;
-    if (p.trailCount < TRAIL_LEN) {
-      p.trailCount++;
-    }
-  }
-
-  private renderSpark(ctx: CanvasRenderingContext2D): void {
-    const { x, y, alpha, scale, trailGlow } = this.sparkState;
-
-    // Fine luminous crimson-rose launch ribbon behind spark
-    const histLen = this.sparkHistory.length;
-    if (histLen > 1) {
-      for (let i = 1; i < histLen; i++) {
-        const prev = this.sparkHistory[i - 1];
-        const curr = this.sparkHistory[i];
-        const frac = i / histLen;
-        ctx.strokeStyle = `rgba(244, 220, 203, ${0.42 * frac * trailGlow * alpha})`;
+  private renderFireworkLayer(ctx: CanvasRenderingContext2D): void {
+    // Spark launch
+    if (this.raySystem.sparkState.alpha > 0.01) {
+      const { x, y, alpha, scale, trailGlow } = this.raySystem.sparkState;
+      const hist = this.raySystem.sparkHistory;
+      for (let i = 1; i < hist.length; i++) {
+        const prev = hist[i - 1];
+        const curr = hist[i];
+        const frac = i / hist.length;
+        ctx.strokeStyle = `rgba(244, 220, 203, ${0.44 * frac * trailGlow * alpha})`;
         ctx.lineWidth = Math.max(0.8, 2.3 * frac);
         ctx.beginPath();
         ctx.moveTo(prev.x, prev.y);
@@ -908,83 +520,112 @@ export class ParticleEngine {
 
         if (i % 2 === 0) {
           ctx.strokeStyle = `rgba(178, 31, 59, ${0.28 * frac * trailGlow * alpha})`;
-          ctx.lineWidth = Math.max(1.2, 4.8 * frac);
+          ctx.lineWidth = Math.max(1.2, 4.6 * frac);
           ctx.beginPath();
           ctx.moveTo(prev.x, prev.y);
           ctx.lineTo(curr.x, curr.y);
           ctx.stroke();
         }
       }
+
+      const outerR = 20 * scale;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, outerR);
+      g.addColorStop(0, `rgba(255, 250, 245, ${0.98 * alpha})`);
+      g.addColorStop(0.22, `rgba(244, 220, 203, ${0.84 * alpha})`);
+      g.addColorStop(0.5, `rgba(216, 138, 155, ${0.44 * alpha})`);
+      g.addColorStop(0.76, `rgba(178, 31, 59, ${0.24 * alpha})`);
+      g.addColorStop(1, "rgba(178, 31, 59, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, outerR, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Crimson-pink outer glow + bright champagne-white core
-    const outerRadius = 22 * scale;
-    const outerGrad = ctx.createRadialGradient(x, y, 0, x, y, outerRadius);
-    outerGrad.addColorStop(0, `rgba(255, 250, 245, ${0.98 * alpha})`);
-    outerGrad.addColorStop(0.2, `rgba(244, 220, 203, ${0.84 * alpha})`);
-    outerGrad.addColorStop(0.48, `rgba(216, 138, 155, ${0.44 * alpha})`);
-    outerGrad.addColorStop(0.75, `rgba(178, 31, 59, ${0.24 * alpha})`);
-    outerGrad.addColorStop(1, "rgba(178, 31, 59, 0)");
+    // Central flash
+    if (this.raySystem.flashState.alpha > 0.005) {
+      const { x, y, radius, alpha } = this.raySystem.flashState;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      g.addColorStop(0, `rgba(255, 250, 246, ${0.9 * alpha})`);
+      g.addColorStop(0.28, `rgba(244, 220, 203, ${0.52 * alpha})`);
+      g.addColorStop(0.6, `rgba(216, 138, 155, ${0.2 * alpha})`);
+      g.addColorStop(1, "rgba(178, 31, 59, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    ctx.fillStyle = outerGrad;
-    ctx.beginPath();
-    ctx.arc(x, y, outerRadius, 0, Math.PI * 2);
-    ctx.fill();
+    // Expanding luminous halo ring
+    if (this.raySystem.ringState.alpha > 0.005) {
+      const { x, y, radius, alpha } = this.raySystem.ringState;
+      ctx.save();
+      ctx.strokeStyle = `rgba(244, 220, 203, ${alpha * 0.65})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(216, 138, 155, ${alpha * 0.35})`;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(0, radius - 1.5), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Eight radial firework rays
+    if (this.raySystem.raysActive) {
+      const rays = this.raySystem.rays;
+      for (let i = 0; i < rays.length; i++) {
+        const ray = rays[i];
+        this.renderStreamTipAndHistory(
+          ctx,
+          ray.x,
+          ray.y,
+          ray.historyX,
+          ray.historyY,
+          ray.historyCount,
+          ray.tone,
+          ray.alpha * ray.brightness,
+          1.22
+        );
+      }
+    }
   }
 
-  private renderCentralFlash(ctx: CanvasRenderingContext2D): void {
-    const { x, y, radius, alpha } = this.flashState;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
-    g.addColorStop(0, `rgba(255, 250, 246, ${0.92 * alpha})`);
-    g.addColorStop(0.24, `rgba(244, 220, 203, ${0.56 * alpha})`);
-    g.addColorStop(0.56, `rgba(216, 138, 155, ${0.22 * alpha})`);
-    g.addColorStop(1, "rgba(178, 31, 59, 0)");
-
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  private renderLuminousRing(ctx: CanvasRenderingContext2D): void {
-    const { x, y, radius, alpha } = this.ringState;
-    ctx.save();
-    ctx.strokeStyle = `rgba(244, 220, 203, ${alpha * 0.72})`;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = `rgba(216, 138, 155, ${alpha * 0.42})`;
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(0, radius - 1.5), 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  private drawParticle(
+  private renderStreamTipAndHistory(
     ctx: CanvasRenderingContext2D,
-    p: PooledParticle,
-    trailScale = 1
+    x: number,
+    y: number,
+    hx: Float32Array,
+    hy: Float32Array,
+    hCount: number,
+    tone: WritingTone,
+    alpha: number,
+    scale: number
   ): void {
-    const c = PALETTE[p.tone];
-    const alpha = p.alpha;
+    const c = PALETTE[tone];
 
-    // Render smooth trail during firework expansion and curved particle flight
-    if (p.trailCount > 1 && trailScale > 0.15) {
-      const steps = p.longTrail ? p.trailCount : Math.min(3, p.trailCount);
-      for (let i = 0; i < steps - 1; i++) {
-        const x0 = i === 0 ? p.x : p.trailX[i - 1];
-        const y0 = i === 0 ? p.y : p.trailY[i - 1];
-        const x1 = p.trailX[i];
-        const y1 = p.trailY[i];
-        const segAlpha =
-          alpha * (1 - i / steps) * (p.longTrail ? 0.56 : 0.34) * trailScale;
+    // Luminous continuous-looking ribbon trail behind the moving tip
+    if (hCount > 1) {
+      for (let i = 1; i < hCount; i++) {
+        const x0 = hx[i - 1];
+        const y0 = hy[i - 1];
+        const x1 = hx[i];
+        const y1 = hy[i];
+        const frac = 1 - i / hCount;
+        const segAlpha = alpha * frac * frac * 0.65;
         if (segAlpha <= 0.01) continue;
 
-        ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${segAlpha})`;
-        ctx.lineWidth = Math.max(0.55, p.size * (1 - i / steps) * 0.92);
+        ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${segAlpha * 0.72})`;
+        ctx.lineWidth = Math.max(0.7, 2.8 * frac * scale);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 248, 240, ${segAlpha * 0.45})`;
+        ctx.lineWidth = Math.max(0.45, 1.1 * frac * scale);
         ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.lineTo(x1, y1);
@@ -992,27 +633,85 @@ export class ParticleEngine {
       }
     }
 
-    // Soft luminous halo
-    const haloRadius = p.size * (p.role === "forming" ? 2.4 : 2.9);
-    ctx.fillStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${alpha * 0.24})`;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, haloRadius, 0, Math.PI * 2);
-    ctx.fill();
+    // Bright moving pen tip halo + core point
+    const glowR = 9.5 * scale;
+    const tipGrad = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+    tipGrad.addColorStop(0, `rgba(255, 251, 246, ${0.98 * alpha})`);
+    tipGrad.addColorStop(0.28, `rgba(${c.r}, ${c.g}, ${c.b}, ${0.72 * alpha})`);
+    tipGrad.addColorStop(1, `rgba(${c.r}, ${c.g}, ${c.b}, 0)`);
 
-    // Bright core point
-    ctx.fillStyle = `rgba(${Math.min(255, c.r + 14)}, ${Math.min(
-      255,
-      c.g + 14
-    )}, ${Math.min(255, c.b + 14)}, ${Math.min(1, alpha * 0.95)})`;
+    ctx.fillStyle = tipGrad;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, Math.max(0.65, p.size * 0.72), 0, Math.PI * 2);
+    ctx.arc(x, y, glowR, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  private renderInkOverlay(
+    ctx: CanvasRenderingContext2D,
+    overlay: SectionInkOverlay
+  ): void {
+    const baseAlpha = overlay.alpha;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (let i = 0; i < overlay.strokes.length; i++) {
+      const commit = overlay.strokes[i];
+      if (commit.drawnDistance <= 0.05) continue;
+
+      const pts = commit.stroke.points;
+      const n = pts.length;
+      if (n < 2) continue;
+
+      // Cull strokes completely outside viewport for fast scrolling mobile performance
+      const firstY = pts[0].y - this.scrollY;
+      if (firstY < -140 || firstY > this.height + 140) continue;
+
+      const c = PALETTE[commit.tone];
+      const glowPassAlpha = baseAlpha * 0.24;
+      const corePassAlpha = baseAlpha * 0.88;
+
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y - this.scrollY);
+
+      for (let k = 1; k < n; k++) {
+        const curr = pts[k];
+        if (commit.completed || curr.cumLen <= commit.drawnDistance) {
+          ctx.lineTo(curr.x, curr.y - this.scrollY);
+        } else {
+          const prev = pts[k - 1];
+          const segLen = Math.max(0.0001, curr.cumLen - prev.cumLen);
+          const frac = clamp(
+            (commit.drawnDistance - prev.cumLen) / segLen,
+            0,
+            1
+          );
+          const ix = prev.x + (curr.x - prev.x) * frac;
+          const iy = prev.y + (curr.y - prev.y) * frac - this.scrollY;
+          ctx.lineTo(ix, iy);
+          break;
+        }
+      }
+
+      // Soft outer pen luminescence
+      ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${glowPassAlpha})`;
+      ctx.lineWidth = commit.stroke.widthHint * 2.4;
+      ctx.stroke();
+
+      // Luminous calligraphic stroke core
+      ctx.strokeStyle = `rgba(245, 237, 228, ${corePassAlpha})`;
+      ctx.lineWidth = commit.stroke.widthHint;
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   public destroy(): void {
     this.destroyed = true;
-    this.timeline?.kill();
-    this.timeline = null;
+    this.raySystem.stop();
+    this.activeBatchRun = null;
+    this.inkSections.clear();
     if (this.rafId) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -1024,5 +723,3 @@ export class ParticleEngine {
     }
   }
 }
-
-export { easeOutCubic };

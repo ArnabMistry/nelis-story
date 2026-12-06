@@ -3,11 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { ANNIVERSARY_LETTER } from "@/config/anniversaryLetter";
+import { compileSectionHandwritingStrokes } from "@/lib/letter/HandwritingPathSource";
 import { ParticleEngine } from "@/lib/letter/ParticleEngine";
-import {
-  clearTextTargetCache,
-  sampleElementTextTargets,
-} from "@/lib/letter/TextTargetSampler";
 import type { ScreenOrigin } from "@/types/story";
 import { ParticleTextReveal } from "./ParticleTextReveal";
 
@@ -46,7 +43,7 @@ export function AnniversaryLetterScene({
     onLetterEnteredRef.current = onLetterEntered;
   }, [onLetterEntered]);
 
-  // Monotonic progression tracking refs (avoiding RAF / observer re-renders)
+  // Monotonic progression tracking refs
   const queuedUpToIndexRef = useRef<number>(2); // 0=title, 1=salutation, 2=opening
   const activeAnimatingIdxRef = useRef<number>(-1);
   const revealedSetRef = useRef<Set<string>>(new Set());
@@ -79,14 +76,6 @@ export function AnniversaryLetterScene({
     });
   }, []);
 
-  const measureAnchor = useCallback((el: HTMLElement) => {
-    const r = el.getBoundingClientRect();
-    return {
-      docLeft: r.left + window.scrollX,
-      docTop: r.top + window.scrollY,
-    };
-  }, []);
-
   const revealSectionAt = useCallback(
     (index: number, onDone?: () => void) => {
       if (destroyedRef.current || skippedRef.current) return;
@@ -110,15 +99,15 @@ export function AnniversaryLetterScene({
         return;
       }
 
-      const anchor = measureAnchor(el);
-      const poolBudget = engine.getPoolSize();
-      const maxWaveTargets =
-        section.kind === "title" || section.kind === "salutation"
-          ? Math.floor(poolBudget * 0.88)
-          : Math.floor(poolBudget * 0.82);
+      const compiled = compileSectionHandwritingStrokes(section.id, el);
+      if (!compiled || compiled.units.length === 0) {
+        markRevealed(section.id);
+        onDone?.();
+        return;
+      }
 
-      const sampled = sampleElementTextTargets(section.id, el, maxWaveTargets);
-      const durationMs =
+      const isHero = section.kind === "title" || section.kind === "salutation" || section.kind === "opening";
+      const targetDurationMs =
         section.kind === "title"
           ? ANIMATION_TIMING.titleFormationMs
           : section.kind === "salutation"
@@ -127,32 +116,30 @@ export function AnniversaryLetterScene({
               ? ANIMATION_TIMING.openingFormationMs
               : section.kind === "signoff"
                 ? ANIMATION_TIMING.signoffFormationMs
-                : ANIMATION_TIMING.paragraphFormationMs;
+                : Math.min(3400, Math.max(1500, section.text.length * 9));
 
-      if (!sampled || sampled.targets.length === 0) {
-        markRevealed(section.id);
-        onDone?.();
-        return;
-      }
+      const holdBeforeSettleMs = isHero
+        ? ANIMATION_TIMING.handwritingSettleHoldMs
+        : 160;
 
-      engine.startTextWave({
-        sectionId: section.id,
-        targets: sampled.targets,
-        anchor,
-        durationMs,
-        maxAssigned: maxWaveTargets,
-        onFormationPeak: () => {
+      engine.writeSectionWithEightHeads({
+        compiled,
+        targetDurationMs,
+        holdBeforeSettleMs,
+        isTitleOrHero: isHero,
+        onWritingComplete: () => {
+          if (destroyedRef.current || skippedRef.current) return;
+          // Settle crisp Cormorant Garamond text underneath right as luminous pen ink softens
           markRevealed(section.id);
-        },
-        onWaveComplete: () => {
+          engine.fadeOutSectionInk(section.id);
           onDone?.();
         },
       });
     },
-    [sections, reducedMotion, markRevealed, measureAnchor]
+    [sections, reducedMotion, markRevealed]
   );
 
-  // Processes queued body paragraphs & sign-off sequentially without overlapping waves
+  // Processes queued body paragraphs & sign-off sequentially without conflicting waves
   const pumpQueueRef = useRef<() => void>(() => {});
 
   const pumpProgressiveQueue = useCallback(() => {
@@ -191,7 +178,7 @@ export function AnniversaryLetterScene({
     pumpQueueRef.current = pumpProgressiveQueue;
   }, [pumpProgressiveQueue]);
 
-  // Primary lifecycle: Spark Launch -> Anticipation -> Firework -> Title -> Salutation -> Opening
+  // Primary lifecycle: Vertical Launch -> 8-Ray Firework -> 8 Writing Heads -> Title -> Salutation -> Opening
   useEffect(() => {
     if (!heartOrigin) return;
 
@@ -203,7 +190,6 @@ export function AnniversaryLetterScene({
 
     const canvas = canvasRef.current;
     if (!canvas) {
-      // Fallback: render accessible HTML letter directly if canvas unavailable
       const fallbackTimer = window.setTimeout(() => {
         setLetterMounted(true);
         setRevealSkipped(true);
@@ -230,12 +216,12 @@ export function AnniversaryLetterScene({
 
     engineRef.current = engine;
 
-    const startIntroSequence = async () => {
+    const startHandwrittenLetterSequence = async () => {
       if (typeof document !== "undefined" && document.fonts?.ready) {
         try {
           await document.fonts.ready;
         } catch {
-          // Ignore font-readiness error and proceed with fallback metrics
+          // Proceed with computed fallback metrics
         }
       }
       if (destroyedRef.current || skippedRef.current) return;
@@ -249,16 +235,16 @@ export function AnniversaryLetterScene({
 
       onLetterEnteredRef.current?.();
 
-      // Wave 1: Title ("two months of us ♡")
+      // 1. Title: "two months of us ♡"
       revealSectionAt(0, () => {
         if (destroyedRef.current || skippedRef.current) return;
-        // Wave 2: Salutation ("to my babee,")
+        // 2. Salutation: "to my babee,"
         revealSectionAt(1, () => {
           if (destroyedRef.current || skippedRef.current) return;
-          // Wave 3: Emotional opening ("happy two months, my love.")
+          // 3. Opening: "happy two months, my love."
           revealSectionAt(2, () => {
             if (destroyedRef.current || skippedRef.current) return;
-            // Deliberate brief emotional breath after opening line, then begin Paragraph 2 in initial fold
+            // Brief emotional beat before writing Paragraph 2 and enabling scroll queue
             pendingTimerRef.current = window.setTimeout(() => {
               if (destroyedRef.current || skippedRef.current) return;
               queuedUpToIndexRef.current = Math.max(
@@ -266,34 +252,23 @@ export function AnniversaryLetterScene({
                 3
               );
               setProgressiveReady(true);
-              pumpProgressiveQueue();
-            }, 240);
+              pumpQueueRef.current();
+            }, 260);
           });
         });
       });
     };
 
-    engine.launchHeartFirework(heartOrigin, {
+    engine.launchEightRayFirework(heartOrigin, {
       onExplosionStart: () => {
         if (destroyedRef.current) return;
         setLetterMounted(true);
         onFireworkStartRef.current?.();
       },
-      onReadyForLetter: () => {
-        void startIntroSequence();
+      onRaysReadyForWriting: () => {
+        void startHandwrittenLetterSequence();
       },
     });
-
-    const handleResize = () => {
-      clearTextTargetCache();
-      sections.forEach((s) => {
-        const node = sectionNodesRef.current[s.id];
-        if (node) {
-          engine.updateSectionAnchor(s.id, measureAnchor(node));
-        }
-      });
-    };
-    window.addEventListener("resize", handleResize, { passive: true });
 
     return () => {
       destroyedRef.current = true;
@@ -301,21 +276,12 @@ export function AnniversaryLetterScene({
         window.clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
       }
-      window.removeEventListener("resize", handleResize);
       engine.destroy();
       engineRef.current = null;
     };
-  }, [
-    heartOrigin,
-    reducedMotion,
-    sections,
-    markRevealed,
-    revealSectionAt,
-    pumpProgressiveQueue,
-    measureAnchor,
-  ]);
+  }, [heartOrigin, reducedMotion, sections, markRevealed, revealSectionAt]);
 
-  // Progressive scroll-triggered queue (never hijacks touch scroll)
+  // Progressive natural-scroll reveal queue (never hijacks scrolling)
   useEffect(() => {
     if (
       !letterMounted ||
@@ -351,7 +317,7 @@ export function AnniversaryLetterScene({
 
         if (maxEnteredIdx > queuedUpToIndexRef.current) {
           queuedUpToIndexRef.current = maxEnteredIdx;
-          pumpProgressiveQueue();
+          pumpQueueRef.current();
         }
       },
       {
@@ -368,14 +334,7 @@ export function AnniversaryLetterScene({
     return () => {
       observer.disconnect();
     };
-  }, [
-    letterMounted,
-    progressiveReady,
-    reducedMotion,
-    revealSkipped,
-    sections,
-    pumpProgressiveQueue,
-  ]);
+  }, [letterMounted, progressiveReady, reducedMotion, revealSkipped, sections]);
 
   const handleSkipReveal = useCallback(() => {
     if (skippedRef.current) return;
@@ -385,7 +344,7 @@ export function AnniversaryLetterScene({
       window.clearTimeout(pendingTimerRef.current);
       pendingTimerRef.current = null;
     }
-    engineRef.current?.disperseQuietly();
+    engineRef.current?.skipAllWriting();
 
     const allIds = sections.map((s) => s.id);
     allIds.forEach((id) => revealedSetRef.current.add(id));
@@ -405,7 +364,7 @@ export function AnniversaryLetterScene({
           : "pointer-events-none fixed inset-0 z-30"
       }
     >
-      {/* Single continuous Canvas 2D layer for spark -> firework -> particle-to-text waves */}
+      {/* Single continuous Canvas 2D layer for spark -> 8-ray firework -> 8 moving writing heads */}
       <canvas
         ref={canvasRef}
         className="pointer-events-none fixed inset-0 z-30 h-full w-full"
@@ -415,7 +374,7 @@ export function AnniversaryLetterScene({
       {/* Scrollable midnight anniversary letter */}
       {letterMounted && (
         <main className="relative z-20 mx-auto flex w-full max-w-[38rem] flex-col px-6 pt-[clamp(4.75rem,20svh,9.5rem)] pb-[max(4.5rem,calc(env(safe-area-inset-bottom)+3rem))] sm:px-10">
-          {/* Subtle top metadata + discreet skip control */}
+          {/* Metadata label + discreet skip reveal (only shown quietly once progressive paragraphs begin) */}
           <div className="mb-4 flex items-center justify-between gap-4">
             <span
               className="story-meta-label transition-opacity duration-700"
@@ -427,17 +386,11 @@ export function AnniversaryLetterScene({
               {ANNIVERSARY_LETTER.metaLabel}
             </span>
 
-            {!allRevealed && !reducedMotion && (
+            {progressiveReady && !allRevealed && !reducedMotion && (
               <button
                 type="button"
                 onClick={handleSkipReveal}
-                className="font-sans text-[11px] uppercase tracking-[0.2em] text-[#A994A5]/70 transition-colors hover:text-[#F5EDE4] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
-                style={{
-                  opacity: revealedIds.has("letter-title") ? 1 : 0,
-                  pointerEvents: revealedIds.has("letter-title")
-                    ? "auto"
-                    : "none",
-                }}
+                className="font-sans text-[10px] uppercase tracking-[0.2em] text-[#A994A5]/60 transition-colors hover:text-[#F5EDE4] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
                 aria-label="Reveal full letter immediately"
               >
                 Reveal letter
@@ -461,7 +414,7 @@ export function AnniversaryLetterScene({
             ))}
           </article>
 
-          {/* Quiet completion action once sign-off settles */}
+          {/* Quiet Replay control once the sign-off settles */}
           <div
             className="mt-14 transition-opacity duration-700"
             style={{

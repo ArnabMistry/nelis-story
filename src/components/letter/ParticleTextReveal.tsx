@@ -36,9 +36,9 @@ function renderTextWithAccent(text: string, accent?: LetterAccent) {
 }
 
 /**
- * Renders one section of the anniversary letter in crisp Cormorant Garamond HTML,
- * kept invisibly laid out before its particle wave peaks so glyph sampling matches
- * the exact rendered typography and scrolling position without layout shift.
+ * Renders an anniversary letter section in crisp, selectable Cormorant Garamond HTML.
+ * Kept hidden (opacity 0) in layout before its cursive strokes are traced by the 8 writing heads,
+ * then settles gently into full visibility as the luminous ink fades.
  */
 export function ParticleTextReveal({
   section,
@@ -63,18 +63,16 @@ export function ParticleTextReveal({
       gsap.killTweensOf(el);
       gsap.fromTo(
         el,
-        { opacity: 0.001, y: reducedMotion ? 0 : 4 },
+        { opacity: 0.001 },
         {
           opacity: 1,
-          y: 0,
-          duration: reducedMotion ? 0.55 : section.kind === "title" ? 0.65 : 0.48,
+          duration: reducedMotion ? 0.55 : section.kind === "title" ? 0.72 : 0.56,
           ease: "power2.out",
-          clearProps: "transform",
         }
       );
     } else if (!revealed) {
       animatedRef.current = false;
-      gsap.set(el, { opacity: 0, y: reducedMotion ? 0 : 4 });
+      gsap.set(el, { opacity: 0 });
     }
   }, [revealed, reducedMotion, section.kind]);
 

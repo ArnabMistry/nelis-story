@@ -8,7 +8,7 @@ A personal, mobile-first interactive storytelling web application dedicated to N
 2. **Scene 2 & 3 — Single Stargazer & The Awakening:** A solitary procedural WebGL Stargazer floats with subtle glowing pollen and a centered below-petal invitation ring (*"A little touch from you, and something beautiful will bloom."*). Touching and holding anywhere on the screen gathers champagne-pink ripples and draws a curved Bezier energy filament into the flower's heart, illuminating its stamens, petals, and stem.
 3. **Scene 4 — Four-Flower Bouquet Reveal:** Seamlessly transforms the single Stargazer into a natural four-flower bouquet (preserving reversible `single ↔ bouquet` interaction).
 4. **Scene 5 & 6 — Light-Written Message & Ambient Heart:** Sequentially writes *"For my Nelicat."* (`Nelicat` in `#D88A9B` Muted Rose), *"I wish I could place these in your hands myself."*, and *"With love, Arnab."* via a moving champagne-pink ray of light, then sketches a slightly imperfect `#B21F3B` crimson SVG heart surrounded by delicate floating firefly particles (`BouquetMessageOverlay.tsx`).
-5. **Scene 7 — Spark Launch, Stargazer Firework & Two-Month Anniversary Letter:** Activating the heart stops ambient fireflies and launches a bright spark from the SVG heart's viewport centre into the upper sky while the bouquet and message fade into `#08080C`. Coordinated by GSAP and a single bounded Canvas 2D `ParticleEngine`, the spark erupts into one celestial Stargazer firework whose live particles curve directly into sampled `Cormorant Garamond` glyph targets (`TextTargetSampler.ts`), forming **"two months of us ♡"**, **"to my babee,"**, **"happy two months, my love."**, and progressively revealing the full scrollable anniversary letter into crisp, selectable HTML (`AnniversaryLetterScene.tsx`).
+5. **Scene 7 — Vertical Launch, Eight-Ray Firework & Handwritten Anniversary Letter:** Activating the heart stops ambient fireflies and launches a bright spark from the SVG heart's viewport centre into the upper sky while the bouquet and message fade into `#08080C`. Coordinated by GSAP and a unified Canvas 2D engine (`ParticleEngine.ts`, `FireworkRaySystem.ts`), the spark erupts into **eight distinct radial rays** (`24°` base rotation, `45°` angular separation). At radial peak, those exact eight moving stream tips smoothly bend inward as eight persistent luminous **writing heads** (`WritingHead.ts`, `WritingTaskScheduler.ts`) tracing genuine single-line calligraphy strokes from Tegaki's `ems-allure` stroke dataset (`HandwritingPathSource.ts`), writing **"two months of us ♡"**, **"to my babee,"**, **"happy two months, my love."**, and progressively revealing the full scrollable letter into crisp selectable `Cormorant Garamond` HTML (`AnniversaryLetterScene.tsx`).
 
 ## Design System
 
@@ -52,8 +52,12 @@ src/
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata
       stargazerShaders.ts               # GLSL vertex/fragment shaders for awakening, bloom & pullback
     letter/
-      ParticleEngine.ts                 # Bounded-pool GSAP + Canvas 2D spark, firework & wave engine
-      TextTargetSampler.ts              # Offscreen canvas Cormorant Garamond glyph coordinate sampler
+      FireworkRaySystem.ts              # Vertical launch spark & 8-ray celestial firework streams
+      HandwritingPathSource.ts          # Ordered single-line cursive stroke retrieval (Tegaki ems-allure)
+      ParticleEngine.ts                 # Bounded-pool Canvas 2D firework, pen-tip trails & ink settling
+      TextTargetSampler.ts              # Preserved offscreen canvas pixel sampler (legacy fallback)
+      WritingHead.ts                    # Persistent moving luminous pen tip state & Bezier glides
+      WritingTaskScheduler.ts           # Reading-order non-conflicting stroke distribution (8 heads)
   types/
     story.ts                            # OpeningState & narrative configuration types
 ```

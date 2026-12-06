@@ -45,21 +45,29 @@ export const ANIMATION_TIMING = {
   messageLinePauseMs: 550,
   preHeartPauseMs: 850,
 
-  /** Scene 6 & 7 — Hand-drawn heart sketching, spark launch, firework & letter reveal. */
+  /** Scene 6 & 7 — Hand-drawn heart, spark launch, 8-ray firework & handwritten letter. */
   heartDrawMs: 1500,
   heartPostDrawPauseMs: 550,
   heartBeatCycleMs: 2800,
   sparkLaunchMs: 820,
-  fireworkAnticipationMs: 150,
+  fireworkAnticipationMs: 140,
+  fireworkRayExpandMs: 860,
+  fireworkToPensGlideMs: 420,
   fireworkExplosionMs: 960,
   fireworkToLetterTransitionMs: 420,
-  titleFormationMs: 1250,
-  salutationFormationMs: 980,
-  openingFormationMs: 1120,
-  paragraphFormationMs: 780,
-  signoffFormationMs: 920,
+  titleFormationMs: 1450,
+  salutationFormationMs: 1050,
+  openingFormationMs: 1450,
+  paragraphFormationMs: 2600,
+  signoffFormationMs: 1150,
+  handwritingSettleHoldMs: 360,
   heartJourneyMs: 2350,
   sceneDissolveMs: 1400,
+
+  /** Radial geometry for the 8-ray celestial firework. */
+  fireworkRayCount: 8,
+  fireworkBaseAngleDeg: 24,
+  fireworkAngleStepDeg: 45,
 
   /** Legacy / chapter typewriter cadence constants preserved for StorySequence. */
   baseCharIntervalMs: 44,
