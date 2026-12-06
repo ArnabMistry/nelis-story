@@ -73,24 +73,24 @@ void main() {
     vec2 diff = p - dp;
     float d = length(diff);
 
-    vec3 champagne = vec3(1.0, 0.85, 0.80);
-    vec3 softPink = vec3(0.95, 0.60, 0.72);
+    vec3 champagne = vec3(0.98, 0.80, 0.78);
+    vec3 softPink = vec3(0.92, 0.56, 0.70);
 
-    float ringR = 0.036;
-    float baseRing = exp(-pow((d - ringR) * 130.0, 2.0)) * 0.13;
+    float ringR = 0.035;
+    float baseRing = exp(-pow((d - ringR) * 78.0, 2.0)) * 0.075;
 
     // Clockwise angular fill from 12 o'clock (0..1)
     float angle = atan(diff.x, diff.y); // -PI..PI, 0 at top
     float normAngle = mod(angle + 6.2831853, 6.2831853) / 6.2831853;
     float fillEdge = uDemoFill * 1.04 - 0.02;
-    float arcMask = 1.0 - smoothstep(fillEdge - 0.025, fillEdge + 0.025, normAngle);
-    float fillArc = exp(-pow((d - ringR) * 115.0, 2.0)) * arcMask * step(0.005, uDemoFill) * 0.34;
+    float arcMask = 1.0 - smoothstep(fillEdge - 0.03, fillEdge + 0.03, normAngle);
+    float fillArc = exp(-pow((d - ringR) * 72.0, 2.0)) * arcMask * step(0.005, uDemoFill) * 0.21;
 
-    float centerPulse = exp(-d * d * 280.0) * (0.20 + 0.18 * uDemoFill);
-    float innerFillGlow = exp(-d * d * 68.0) * (0.04 + 0.09 * uDemoFill);
+    float centerPulse = exp(-d * d * 220.0) * (0.14 + 0.12 * uDemoFill);
+    float innerFillGlow = exp(-d * d * 32.0) * (0.05 + 0.07 * uDemoFill);
 
     float demoIntensity = (baseRing + fillArc + centerPulse + innerFillGlow) * uDemoRingAlpha;
-    vec3 demoCol = mix(softPink, champagne, 0.45 + 0.40 * uDemoFill);
+    vec3 demoCol = mix(softPink, champagne, 0.35 + 0.35 * uDemoFill);
 
     total += demoCol * demoIntensity;
     outAlpha += demoIntensity;
@@ -382,16 +382,16 @@ export class AwakeningRenderer {
 
     // B. One-time demonstration particle
     if (demoParticleAlpha > 0.002) {
-      const pulse = 1 + 0.2 * Math.sin(time * 2.8);
+      const pulse = 1 + 0.18 * Math.sin(time * 2.8);
       ptCount = this.pushParticle(
         ptCount,
         demoPosNdc[0],
         demoPosNdc[1],
-        1.0,
-        0.84,
-        0.79,
-        10.5 * dpr * pulse,
-        0.72 * demoParticleAlpha
+        0.98,
+        0.8,
+        0.77,
+        9.5 * dpr * pulse,
+        0.58 * demoParticleAlpha
       );
     }
 

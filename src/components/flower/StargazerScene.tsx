@@ -901,12 +901,11 @@ export function StargazerScene({
 
         if (demoStarted && !demoFinished && demoDismissFade > 0.01) {
           const dp = clamp01(demoElapsed / ANIMATION_TIMING.invitationDemoMs);
-          // Place in the open lower-right cove just outside the flower's petals
-          const offsetX = (0.56 * focal) / Math.max(0.2, asp) / 6;
-          const offsetY = (-0.96 * focal) / 6;
+          // Drift gently straight below the flower, horizontally aligned with its centre
+          const worldDrop = asp > 1.1 ? -1.16 : -1.24;
+          const offsetY = (worldDrop * focal) / 6;
           const drift = easeInOutCubic(windowRange(dp, 0.0, 0.34));
-          const arcLift = Math.sin(drift * Math.PI) * (0.045 / Math.max(0.45, asp));
-          demoPosX = flowerCenterNdcX + offsetX * drift + arcLift;
+          demoPosX = flowerCenterNdcX;
           demoPosY = flowerCenterNdcY + offsetY * drift;
 
           const emergeFade = easeOutCubic(windowRange(dp, 0.0, 0.12));
