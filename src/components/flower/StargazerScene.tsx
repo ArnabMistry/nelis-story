@@ -1093,11 +1093,21 @@ export function StargazerScene({
       };
       document.addEventListener("visibilitychange", handleVisibilityChange);
 
+      const handleLetterScrollRedraw = () => {
+        if (sceneModeRef.current === "letter-background") {
+          scheduleDraw();
+        }
+      };
+      window.addEventListener("scroll", handleLetterScrollRedraw, {
+        passive: true,
+      });
+
       scheduleDraw();
 
       return () => {
         disposed = true;
         window.removeEventListener("resize", handleResize);
+        window.removeEventListener("scroll", handleLetterScrollRedraw);
         window.removeEventListener("pointermove", updatePointerFromEvent);
         window.removeEventListener("pointerdown", updatePointerFromEvent);
         window.removeEventListener("pointerup", handlePointerLeave);

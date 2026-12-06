@@ -732,12 +732,13 @@ export function StoryExperience() {
         </section>
       )}
 
-      {/* Scene 7 — Continuous spark launch, Stargazer firework & particle-to-text anniversary letter */}
+      {/* Scene 7 — Continuous spark launch, 8-ray firework & handwritten anniversary letter */}
       {heartOrigin && (
         <AnniversaryLetterScene
           key={`letter-${runKey}`}
           heartOrigin={heartOrigin}
           reducedMotion={reducedMotion}
+          letterBloomRef={letterBloomRef}
           onFireworkStart={handleFireworkStart}
           onLetterEntered={handleLetterEntered}
           onReplay={handleReplay}

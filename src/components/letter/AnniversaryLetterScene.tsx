@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { ANNIVERSARY_LETTER } from "@/config/anniversaryLetter";
 import { compileSectionHandwritingStrokes } from "@/lib/letter/HandwritingPathSource";
@@ -11,6 +18,7 @@ import { ParticleTextReveal } from "./ParticleTextReveal";
 interface AnniversaryLetterSceneProps {
   heartOrigin: ScreenOrigin | null;
   reducedMotion: boolean;
+  letterBloomRef?: MutableRefObject<number>;
   onFireworkStart?: () => void;
   onLetterEntered?: () => void;
   onReplay: () => void;
@@ -19,6 +27,7 @@ interface AnniversaryLetterSceneProps {
 export function AnniversaryLetterScene({
   heartOrigin,
   reducedMotion,
+  letterBloomRef,
   onFireworkStart,
   onLetterEntered,
   onReplay,
@@ -280,6 +289,31 @@ export function AnniversaryLetterScene({
       engineRef.current = null;
     };
   }, [heartOrigin, reducedMotion, sections, markRevealed, revealSectionAt]);
+
+  // Scroll-driven normalized Stargazer bloom progress [0..1] via ref (no per-scroll React re-renders)
+  useEffect(() => {
+    if (!letterMounted || !letterBloomRef) return;
+
+    const updateBloomProgress = () => {
+      const docEl = document.documentElement;
+      const maxScroll = Math.max(0, docEl.scrollHeight - window.innerHeight);
+      if (maxScroll <= 1) {
+        letterBloomRef.current = 0;
+        return;
+      }
+      const raw = window.scrollY / maxScroll;
+      letterBloomRef.current = raw < 0 ? 0 : raw > 1 ? 1 : raw;
+    };
+
+    updateBloomProgress();
+    window.addEventListener("scroll", updateBloomProgress, { passive: true });
+    window.addEventListener("resize", updateBloomProgress, { passive: true });
+
+    return () => {
+      window.removeEventListener("scroll", updateBloomProgress);
+      window.removeEventListener("resize", updateBloomProgress);
+    };
+  }, [letterMounted, letterBloomRef]);
 
   // Progressive natural-scroll reveal queue (never hijacks scrolling)
   useEffect(() => {
