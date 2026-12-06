@@ -1,4 +1,5 @@
 import type {
+  BouquetMessageLineConfig,
   OpeningBeat,
   OpeningTitleConfig,
   StoryConfig,
@@ -40,10 +41,44 @@ export const OPENING_SCRIPT: readonly OpeningBeat[] = [
 export const OPENING_INVITATION_LINE =
   "A little touch from you, and something beautiful will bloom.";
 
+export const BOUQUET_MESSAGE: readonly BouquetMessageLineConfig[] = [
+  {
+    id: "bouquet-line-1",
+    text: "For my Nelicat.",
+    variant: "primary",
+    roseHighlight: {
+      prefix: "For my ",
+      word: "Nelicat",
+      suffix: ".",
+    },
+    writeDurationMs: ANIMATION_TIMING.messageLine1WriteMs,
+    pauseAfterMs: ANIMATION_TIMING.messageLinePauseMs,
+  },
+  {
+    id: "bouquet-line-2",
+    text: "I wish I could place these in your hands myself.",
+    variant: "body",
+    writeDurationMs: ANIMATION_TIMING.messageLine2WriteMs,
+    pauseAfterMs: ANIMATION_TIMING.messageLinePauseMs,
+  },
+  {
+    id: "bouquet-line-3",
+    text: "With love, Arnab.",
+    variant: "signature",
+    writeDurationMs: ANIMATION_TIMING.messageLine3WriteMs,
+    pauseAfterMs: ANIMATION_TIMING.preHeartPauseMs,
+  },
+];
+
 export const OPENING_TITLE: OpeningTitleConfig = {
   title: "Strangers Until October",
-  subtitle: "A story yet to unfold.",
+  subtitle: "A love letter in a flower garden at midnight.",
 };
+
+export const ANNIVERSARY_LETTER_META = {
+  eyebrow: "Two Months",
+  title: "The Two-Month Anniversary Letter",
+} as const;
 
 /** Preserved chapter typewriter configuration defaults. */
 export const STORY_CONFIG: StoryConfig = {

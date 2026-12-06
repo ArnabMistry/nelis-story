@@ -31,7 +31,10 @@ export type OpeningState =
   | "flower-interactive"
   | "bouquet-transforming"
   | "bouquet-complete"
-  | "title-reveal";
+  | "bouquet-message"
+  | "heart-ready"
+  | "heart-journey"
+  | "anniversary-letter";
 
 export interface OpeningBeat {
   id: string;
@@ -49,6 +52,20 @@ export interface OpeningBeat {
   fadeInMs?: number;
   holdMs?: number;
   fadeOutMs?: number;
+}
+
+export interface BouquetMessageLineConfig {
+  id: string;
+  text: string;
+  variant: "primary" | "body" | "signature";
+  /** Optional inline Muted Rose emphasis. */
+  roseHighlight?: {
+    prefix: string;
+    word: string;
+    suffix: string;
+  };
+  writeDurationMs: number;
+  pauseAfterMs: number;
 }
 
 export interface OpeningTitleConfig {

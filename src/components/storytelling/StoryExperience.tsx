@@ -2,13 +2,11 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BouquetMessageOverlay } from "@/components/bouquet/BouquetMessageOverlay";
 import type { AwakeningPointerInput } from "@/components/flower/StargazerScene";
+import { AnniversaryLetterStage } from "@/components/letter/AnniversaryLetterStage";
 import { ANIMATION_TIMING } from "@/config/animation";
-import {
-  OPENING_INVITATION_LINE,
-  OPENING_SCRIPT,
-  OPENING_TITLE,
-} from "@/config/story";
+import { OPENING_INVITATION_LINE, OPENING_SCRIPT } from "@/config/story";
 import {
   getNextCharDelayMs,
   segmentGraphemes,
@@ -63,7 +61,7 @@ export function StoryExperience() {
   );
   const [flowerInteractionState, setFlowerInteractionState] =
     useState<FlowerInteractionState>("single");
-  const [showReplay, setShowReplay] = useState(false);
+  const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
 
   const pointerInputRef = useRef<AwakeningPointerInput>({
     isHolding: false,
@@ -98,7 +96,7 @@ export function StoryExperience() {
     1000 / ANIMATION_TIMING.baseCharIntervalMs
   );
 
-  // Sequential prologue typewriter & name-retention state machine
+  // Sequential prologue typewriter, name retention, and bouquet settle transitions
   useEffect(() => {
     if (state === "opening") {
       const delay = reducedMotion ? 350 : ANIMATION_TIMING.initialBlackoutMs;
@@ -249,18 +247,9 @@ export function StoryExperience() {
     if (state === "bouquet-complete") {
       const settleMs = reducedMotion ? 250 : ANIMATION_TIMING.bouquetSettleMs;
       const timer = window.setTimeout(() => {
-        setState("title-reveal");
+        setBouquetMessageActive(true);
+        setState("bouquet-message");
       }, settleMs);
-      return () => window.clearTimeout(timer);
-    }
-
-    if (state === "title-reveal") {
-      const replayDelay = reducedMotion
-        ? 800
-        : ANIMATION_TIMING.replayRevealDelayMs;
-      const timer = window.setTimeout(() => {
-        setShowReplay(true);
-      }, replayDelay);
       return () => window.clearTimeout(timer);
     }
   }, [
@@ -321,10 +310,10 @@ export function StoryExperience() {
     []
   );
 
-  // Touch-and-hold handlers during The Awakening phase, and tap-to-toggle once bouquet has formed
+  // Touch-and-hold handlers during Awakening, and gentle toggle once bouquet has formed
   const handleSurfacePointerDown = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (!flowerReady) return;
+      if (!flowerReady || state === "heart-journey") return;
 
       if (awaitingAwakening) {
         try {
@@ -342,7 +331,7 @@ export function StoryExperience() {
       pointerDownPos.current = { x: event.clientX, y: event.clientY };
       dragMovedRef.current = false;
     },
-    [awaitingAwakening, flowerReady]
+    [awaitingAwakening, flowerReady, state]
   );
 
   const handleSurfacePointerMove = useCallback(
@@ -372,14 +361,11 @@ export function StoryExperience() {
   }, [awaitingAwakening]);
 
   const togglePostAwakeningFlower = useCallback(() => {
-    if (!flowerReady || awaitingAwakening) return;
+    if (!flowerReady || awaitingAwakening || state === "heart-journey") return;
 
     if (flowerInteractionState === "single") {
       setFlowerTargetMode("bouquet");
       setFlowerInteractionState("expanding");
-      setState((current) =>
-        current === "flower-interactive" ? "bouquet-transforming" : current
-      );
       return;
     }
 
@@ -387,11 +373,10 @@ export function StoryExperience() {
       setFlowerTargetMode("single");
       setFlowerInteractionState("collapsing");
     }
-  }, [awaitingAwakening, flowerInteractionState, flowerReady]);
+  }, [awaitingAwakening, flowerInteractionState, flowerReady, state]);
 
   const handleSurfaceClick = useCallback(() => {
     if (awaitingAwakening) {
-      // Ordinary quick taps never trigger awakening; holding or keyboard activation is required
       return;
     }
     if (dragMovedRef.current) {
@@ -416,6 +401,20 @@ export function StoryExperience() {
     },
     [awaitingAwakening, flowerReady]
   );
+
+  const handleHeartReady = useCallback(() => {
+    setState((current) =>
+      current === "bouquet-message" ? "heart-ready" : current
+    );
+  }, []);
+
+  const handleHeartActivated = useCallback(() => {
+    setState("heart-journey");
+  }, []);
+
+  const handleJourneyComplete = useCallback(() => {
+    setState("anniversary-letter");
+  }, []);
 
   const handleSkipOpening = useCallback(() => {
     const stillInTextSequence =
@@ -447,7 +446,7 @@ export function StoryExperience() {
     setIsCharging(false);
     setFlowerTargetMode("single");
     setFlowerInteractionState("single");
-    setShowReplay(false);
+    setBouquetMessageActive(false);
   }, [state]);
 
   const handleReplay = useCallback(() => {
@@ -465,7 +464,7 @@ export function StoryExperience() {
     setIsCharging(false);
     setFlowerTargetMode("single");
     setFlowerInteractionState("single");
-    setShowReplay(false);
+    setBouquetMessageActive(false);
     setRevealedCount(0);
     setBeatPhase("dark");
     setRunKey((prev) => prev + 1);
@@ -485,9 +484,13 @@ export function StoryExperience() {
     beatPhase === "holding" ||
     beatPhase === "dissolving";
 
-  const shouldMountFlower = !isTextPhase;
+  const isLetterDestination = state === "anniversary-letter";
+  const shouldMountFlower = !isTextPhase && !isLetterDestination;
+  const isDissolvingToLetter = state === "heart-journey";
+
   const canInteractWithFlower =
     flowerReady &&
+    !isDissolvingToLetter &&
     (awaitingAwakening ||
       flowerInteractionState === "single" ||
       flowerInteractionState === "bouquet");
@@ -495,33 +498,32 @@ export function StoryExperience() {
     flowerTargetMode === "bouquet" ||
     flowerInteractionState === "bouquet" ||
     flowerInteractionState === "expanding";
-  const isTitleVisible = state === "title-reveal";
   const isInvitationLineVisible =
     awaitingAwakening && showInvitationLine && !hasInteractedWithFlower;
 
   const statusAnnouncement =
     !flowerReady
       ? ""
-      : awaitingAwakening
-        ? isCharging
-          ? "Gathering light toward the Stargazer lily."
-          : OPENING_INVITATION_LINE
-        : flowerInteractionState === "expanding"
-          ? "Three more Stargazer lilies bloom into a bouquet."
-          : flowerInteractionState === "collapsing"
-            ? "The bouquet gently returns to a single Stargazer lily."
-            : state === "title-reveal" && flowerInteractionState === "bouquet"
-              ? `${OPENING_TITLE.title}. ${OPENING_TITLE.subtitle}`
-              : flowerInteractionState === "single"
-                ? "A single pink Stargazer lily rests in darkness. Activate to bloom a bouquet of four."
-                : "A bouquet of four pink Stargazer lilies. Activate to return to a single flower.";
+      : isDissolvingToLetter
+        ? "Transitioning to the two-month anniversary letter."
+        : awaitingAwakening
+          ? isCharging
+            ? "Gathering light toward the Stargazer lily."
+            : OPENING_INVITATION_LINE
+          : flowerInteractionState === "expanding"
+            ? "Three more Stargazer lilies bloom into a bouquet."
+            : flowerInteractionState === "collapsing"
+              ? "The bouquet gently returns to a single Stargazer lily."
+              : state === "heart-ready"
+                ? "For my Nelicat. I wish I could place these in your hands myself. With love, Arnab. Activate the hand-drawn heart to continue."
+                : "";
 
   return (
     <main
-      className="relative min-h-story w-full overflow-hidden bg-[#050505]"
+      className="relative min-h-story w-full overflow-hidden bg-[#08080C]"
       aria-label="Strangers Until October"
     >
-      {/* Opening typewriter statements & crimson name retention */}
+      {/* Scene 1 — Opening typewriter statements & crimson name retention */}
       {isTextPhase && (
         <section
           className="relative flex min-h-story w-full items-center justify-center story-safe-area"
@@ -552,7 +554,6 @@ export function StoryExperience() {
               )}
           </div>
 
-          {/* Discreet Skip control matching Replay styling during Stage 1 text sequence */}
           <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             <button
               type="button"
@@ -572,47 +573,57 @@ export function StoryExperience() {
         </section>
       )}
 
-      {/* Lazy-loaded WebGL Stargazer awakening, reversible bouquet, and closing title */}
+      {/* Scenes 2–6 — Lazy-loaded WebGL Stargazer, awakening, bouquet, light-written message, and heart */}
       {shouldMountFlower && (
         <section
           key={`flower-${runKey}`}
-          className="relative h-story w-full overflow-hidden bg-[#050505]"
-          aria-label="Stargazer lily reveal"
+          className="relative h-story w-full overflow-hidden bg-[#08080C]"
+          aria-label="Midnight Stargazer garden"
         >
           <div className="sr-only" aria-live="polite">
             {statusAnnouncement}
           </div>
 
-          <div className="absolute inset-0">
-            <StargazerScene
-              active={shouldMountFlower}
-              targetMode={flowerTargetMode}
-              awaitingAwakening={awaitingAwakening}
-              pointerInputRef={pointerInputRef}
-              onInitialReady={handleFlowerInitialReady}
-              onAwakeningTriggered={handleAwakeningTriggered}
-              onChargingChange={handleChargingChange}
-              onInteractionStateChange={handleInteractionStateChange}
+          {/* Flower stage & spotlight (fades smoothly to midnight during Scene 7 journey) */}
+          <div
+            className="absolute inset-0"
+            style={{
+              opacity: isDissolvingToLetter ? 0 : 1,
+              transition: `opacity ${
+                reducedMotion ? 550 : ANIMATION_TIMING.sceneDissolveMs
+              }ms cubic-bezier(0.22, 1, 0.36, 1)`,
+            }}
+          >
+            <div className="absolute inset-0">
+              <StargazerScene
+                active={shouldMountFlower}
+                targetMode={flowerTargetMode}
+                awaitingAwakening={awaitingAwakening}
+                pointerInputRef={pointerInputRef}
+                onInitialReady={handleFlowerInitialReady}
+                onAwakeningTriggered={handleAwakeningTriggered}
+                onChargingChange={handleChargingChange}
+                onInteractionStateChange={handleInteractionStateChange}
+              />
+            </div>
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 mix-blend-screen"
+              style={{
+                opacity: glowVisible ? 1 : 0,
+                transition: `opacity ${
+                  reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
+                }ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                background: isBouquetGlow
+                  ? "radial-gradient(circle at 50% 38%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(8, 8, 12, 0) 74%)"
+                  : "radial-gradient(circle at 50% 50%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(8, 8, 12, 0) 68%)",
+              }}
             />
           </div>
 
-          {/* Soft nocturnal rose spotlight */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 mix-blend-screen"
-            style={{
-              opacity: glowVisible ? 1 : 0,
-              transition: `opacity ${
-                reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
-              }ms cubic-bezier(0.22, 1, 0.36, 1)`,
-              background: isBouquetGlow
-                ? "radial-gradient(circle at 50% 44%, rgba(232, 130, 162, 0.16) 0%, rgba(168, 36, 82, 0.08) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(5, 5, 5, 0) 74%)"
-                : "radial-gradient(circle at 50% 50%, rgba(232, 130, 162, 0.15) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(5, 5, 5, 0) 68%)",
-            }}
-          />
-
-          {/* Full-screen awakening touch-and-hold & post-awakening bouquet toggle surface */}
-          {flowerReady && (
+          {/* Awakening touch-and-hold & post-awakening flower interaction surface */}
+          {flowerReady && !isDissolvingToLetter && (
             <button
               type="button"
               disabled={!canInteractWithFlower}
@@ -623,7 +634,7 @@ export function StoryExperience() {
               onLostPointerCapture={handleSurfacePointerRelease}
               onClick={handleSurfaceClick}
               onKeyDown={handleSurfaceKeyDown}
-              className={`absolute inset-0 z-10 h-full w-full bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e88ca5]/55 ${
+              className={`absolute inset-0 z-10 h-full w-full bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D88A9B]/50 ${
                 awaitingAwakening ? "touch-none" : "touch-manipulation"
               } ${
                 canInteractWithFlower
@@ -634,13 +645,13 @@ export function StoryExperience() {
                 awaitingAwakening
                   ? "Touch and hold anywhere to awaken the Stargazer lily, or press Enter"
                   : flowerInteractionState === "bouquet"
-                    ? "Touch the bouquet to return to a single Stargazer lily"
-                    : "Touch the Stargazer lily to bloom a bouquet of four"
+                    ? "Stargazer bouquet; touch to return to a single flower"
+                    : "Single Stargazer lily; touch to bloom the bouquet"
               }
             />
           )}
 
-          {/* Single romantic invitation line near the solitary flower */}
+          {/* Scene 3 — Single romantic invitation line */}
           <div
             className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-7 pb-[max(3.25rem,calc(env(safe-area-inset-bottom)+2.5rem))] text-center"
             style={{
@@ -660,45 +671,23 @@ export function StoryExperience() {
             </p>
           </div>
 
-          {/* Final filmic title card anchored softly near the bottom safe area */}
-          <header
-            className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center justify-end px-6 pb-[max(4.5rem,calc(env(safe-area-inset-bottom)+4rem))] text-center"
-            style={{
-              opacity: isTitleVisible ? 1 : 0,
-              transform:
-                reducedMotion || isTitleVisible
-                  ? "translateY(0)"
-                  : "translateY(8px)",
-              transition: reducedMotion
-                ? "opacity 450ms cubic-bezier(0.22, 1, 0.36, 1)"
-                : `opacity ${ANIMATION_TIMING.titleRevealMs}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${ANIMATION_TIMING.titleRevealMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
-            }}
-            aria-hidden={!isTitleVisible}
-          >
-            <h1 className="story-title-typography text-[#F5EDE4] m-0">
-              {OPENING_TITLE.title}
-            </h1>
-            <p className="story-subtitle-typography mt-2 mb-0">
-              {OPENING_TITLE.subtitle}
-            </p>
-          </header>
-
-          {/* Discreet replay cue appearing only after the closing title frame settles */}
-          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            <button
-              type="button"
-              onClick={handleReplay}
-              tabIndex={showReplay ? 0 : -1}
-              className={`${MICRO_ACTION_BUTTON_CLASS} ${
-                showReplay ? "opacity-100" : "opacity-0 pointer-events-none"
-              }`}
-              aria-label="Replay opening experience"
-            >
-              Replay
-            </button>
-          </div>
+          {/* Scenes 5–7 — Light-written bouquet message, hand-drawn heart, and particle journey */}
+          {bouquetMessageActive && (
+            <BouquetMessageOverlay
+              key={`msg-${runKey}`}
+              active={bouquetMessageActive}
+              dissolving={isDissolvingToLetter}
+              reducedMotion={reducedMotion}
+              onHeartReady={handleHeartReady}
+              onHeartActivated={handleHeartActivated}
+              onJourneyComplete={handleJourneyComplete}
+            />
+          )}
         </section>
       )}
+
+      {/* Scene 7 Destination — Two-Month Anniversary Letter stage */}
+      {isLetterDestination && <AnniversaryLetterStage onReplay={handleReplay} />}
     </main>
   );
 }

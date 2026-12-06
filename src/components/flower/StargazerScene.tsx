@@ -677,7 +677,7 @@ export function StargazerScene({
             energyTransferProgress = Math.min(
               1,
               energyTransferProgress +
-                (dt * 1000) / ANIMATION_TIMING.energyTransferMs
+              (dt * 1000) / ANIMATION_TIMING.energyTransferMs
             );
           }
 
@@ -709,13 +709,13 @@ export function StargazerScene({
             transformProgress = Math.min(
               1,
               transformProgress +
-                (dt * 1000) / ANIMATION_TIMING.bouquetTransformMs
+              (dt * 1000) / ANIMATION_TIMING.bouquetTransformMs
             );
           } else if (desiredTarget === 0 && transformProgress > 0) {
             transformProgress = Math.max(
               0,
               transformProgress -
-                (dt * 1000) / ANIMATION_TIMING.bouquetCollapseMs
+              (dt * 1000) / ANIMATION_TIMING.bouquetCollapseMs
             );
           }
           if (touchImpulseRef.current > 0) {
@@ -810,17 +810,17 @@ export function StargazerScene({
         const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
 
         const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
-        const focalBouquet = Math.min(6 / 1.98, (6 * asp) / 1.84);
+        const focalBouquet = Math.min(6 / 2.15, (6 * asp) / 1.9);
         const focal =
           focalSingle + (focalBouquet - focalSingle) * bouquetShift;
 
-        const targetLift = asp > 1 ? 0.2 : 0.22;
+        const targetLift = asp > 1 ? 0.32 : 0.44;
         const yOffset = targetLift * bouquetShift;
 
         const basePtSize = Math.max(
           1.7,
           (Math.min(targetCanvas.height, targetCanvas.width * 1.15) / 900) *
-            (2.5 - 0.18 * bouquetShift)
+          (2.5 - 0.18 * bouquetShift)
         );
         const ptSize = isCompactDevice ? basePtSize * 1.12 : basePtSize;
 
@@ -829,8 +829,8 @@ export function StargazerScene({
 
         context.useProgram(flowerProgram);
         context.depthMask(true);
-        // #050505 = (5/255, 5/255, 5/255)
-        context.clearColor(0.0196, 0.0196, 0.0196, 1);
+        // #08080C = (8/255, 8/255, 12/255)
+        context.clearColor(0.0314, 0.0314, 0.0471, 1);
         context.clear(context.COLOR_BUFFER_BIT | context.DEPTH_BUFFER_BIT);
         context.enable(context.DEPTH_TEST);
         context.depthFunc(context.LEQUAL);
@@ -902,7 +902,7 @@ export function StargazerScene({
         if (demoStarted && !demoFinished && demoDismissFade > 0.01) {
           const dp = clamp01(demoElapsed / ANIMATION_TIMING.invitationDemoMs);
           // Drift gently straight below the flower, horizontally aligned with its centre
-          const worldDrop = asp > 1.1 ? -1.16 : -1.24;
+          const worldDrop = asp > 1.1 ? -1.35 : -1.50;
           const offsetY = (worldDrop * focal) / 6;
           const drift = easeInOutCubic(windowRange(dp, 0.0, 0.34));
           demoPosX = flowerCenterNdcX;

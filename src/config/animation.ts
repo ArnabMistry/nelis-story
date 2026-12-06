@@ -37,10 +37,19 @@ export const ANIMATION_TIMING = {
   bouquetCollapseMs: 3200,
   /** Brief settling pause after all four Stargazers have bloomed. */
   bouquetSettleMs: 650,
-  /** Final title fade-in duration. */
-  titleRevealMs: 1300,
-  /** Delay after title reveal before a discreet Replay cue appears. */
-  replayRevealDelayMs: 2600,
+
+  /** Scene 5 — Light-writing message timings. */
+  messageLine1WriteMs: 1350,
+  messageLine2WriteMs: 2150,
+  messageLine3WriteMs: 1450,
+  messageLinePauseMs: 550,
+  preHeartPauseMs: 850,
+
+  /** Scene 6 & 7 — Hand-drawn heart sketching & transition journey. */
+  heartDrawMs: 1450,
+  heartBeatMs: 900,
+  heartJourneyMs: 2450,
+  sceneDissolveMs: 1400,
 
   /** Legacy / chapter typewriter cadence constants preserved for StorySequence. */
   baseCharIntervalMs: 44,

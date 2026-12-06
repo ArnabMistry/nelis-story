@@ -136,8 +136,8 @@ void main() {
   gl_PointSize = uPs * 6.0 / w;
 
   float alpha = uAlpha * (1.0 - 0.45 * tip) * reveal;
-  // Blend points toward #050505 (0.0196) during fade-in so emergence is seamless
-  vec3 bgBase = vec3(0.0196);
+  // Blend points toward #08080C Midnight (0.0314, 0.0314, 0.0471) during fade-in so emergence is seamless
+  vec3 bgBase = vec3(0.0314, 0.0314, 0.0471);
   vec3 litCol = aCol;
 
   // Phase Three awakening illumination on the hero flower & central stem
