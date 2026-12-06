@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
+import { AwakeningRenderer } from "@/lib/flower/awakeningRenderer";
 import {
   generateStargazerBouquetBuffers,
   type StargazerDensity,
@@ -14,14 +15,31 @@ import {
 import type { FlowerInteractionState } from "@/types/story";
 import { FlowerFallback } from "./FlowerFallback";
 
+export interface AwakeningPointerInput {
+  isHolding: boolean;
+  clientX: number;
+  clientY: number;
+  keyboardTriggerCount: number;
+}
+
 interface StargazerSceneProps {
   /** Reveals the initial solitary Stargazer lily from darkness. */
   active: boolean;
   /** Desired composition state; transitions smoothly in both directions. */
   targetMode: "single" | "bouquet";
+  /** Whether the scene is awaiting the initial touch-and-hold awakening. */
+  awaitingAwakening: boolean;
+  /** Shared pointer state ref (updated at 60Hz without React re-renders). */
+  pointerInputRef: MutableRefObject<AwakeningPointerInput>;
   /** Fired once when the initial solitary Stargazer has fully materialized. */
   onInitialReady?: () => void;
-  /** Fired whenever the bidirectional flower state settles or begins transitioning. */
+  /** Fired when the one-time invitation demonstration finishes. */
+  onInvitationComplete?: () => void;
+  /** Fired when holding energy completes and light enters the flower. */
+  onAwakeningTriggered?: () => void;
+  /** Fired when charging starts or is released prematurely. */
+  onChargingChange?: (charging: boolean) => void;
+  /** Fired whenever the bidirectional flower state settles or transitions. */
   onInteractionStateChange?: (state: FlowerInteractionState) => void;
 }
 
@@ -82,15 +100,26 @@ function createBuffer(
 export function StargazerScene({
   active,
   targetMode,
+  awaitingAwakening,
+  pointerInputRef,
   onInitialReady,
+  onInvitationComplete,
+  onAwakeningTriggered,
+  onChargingChange,
   onInteractionStateChange,
 }: StargazerSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
   const targetModeRef = useRef(targetMode);
+  const awaitingAwakeningRef = useRef(awaitingAwakening);
   const touchImpulseRef = useRef(0);
+
   const onInitialReadyRef = useRef(onInitialReady);
+  const onInvitationCompleteRef = useRef(onInvitationComplete);
+  const onAwakeningTriggeredRef = useRef(onAwakeningTriggered);
+  const onChargingChangeRef = useRef(onChargingChange);
   const onInteractionStateChangeRef = useRef(onInteractionStateChange);
+
   const reducedMotion = usePrefersReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -111,8 +140,24 @@ export function StargazerScene({
   }, [targetMode]);
 
   useEffect(() => {
+    awaitingAwakeningRef.current = awaitingAwakening;
+  }, [awaitingAwakening]);
+
+  useEffect(() => {
     onInitialReadyRef.current = onInitialReady;
   }, [onInitialReady]);
+
+  useEffect(() => {
+    onInvitationCompleteRef.current = onInvitationComplete;
+  }, [onInvitationComplete]);
+
+  useEffect(() => {
+    onAwakeningTriggeredRef.current = onAwakeningTriggered;
+  }, [onAwakeningTriggered]);
+
+  useEffect(() => {
+    onChargingChangeRef.current = onChargingChange;
+  }, [onChargingChange]);
 
   useEffect(() => {
     onInteractionStateChangeRef.current = onInteractionStateChange;
@@ -134,7 +179,53 @@ export function StargazerScene({
   }, [active, reducedMotion, webglFailed]);
 
   useEffect(() => {
-    if (!webglFailed) return;
+    if (!webglFailed || !awaitingAwakening) return;
+
+    let holdTimer = 0;
+    const startHold = () => {
+      if (holdTimer) return;
+      onChargingChangeRef.current?.(true);
+      holdTimer = window.setTimeout(
+        () => {
+          holdTimer = 0;
+          onInvitationCompleteRef.current?.();
+          onAwakeningTriggeredRef.current?.();
+        },
+        reducedMotion ? 450 : ANIMATION_TIMING.touchHoldDurationMs
+      );
+    };
+
+    const cancelHold = () => {
+      if (holdTimer) {
+        window.clearTimeout(holdTimer);
+        holdTimer = 0;
+        onChargingChangeRef.current?.(false);
+      }
+    };
+
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" || e.key === " ") {
+        onInvitationCompleteRef.current?.();
+        onAwakeningTriggeredRef.current?.();
+      }
+    };
+
+    window.addEventListener("pointerdown", startHold, { passive: true });
+    window.addEventListener("pointerup", cancelHold, { passive: true });
+    window.addEventListener("pointercancel", cancelHold, { passive: true });
+    window.addEventListener("keydown", handleKey);
+
+    return () => {
+      if (holdTimer) window.clearTimeout(holdTimer);
+      window.removeEventListener("pointerdown", startHold);
+      window.removeEventListener("pointerup", cancelHold);
+      window.removeEventListener("pointercancel", cancelHold);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [awaitingAwakening, reducedMotion, webglFailed]);
+
+  useEffect(() => {
+    if (!webglFailed || awaitingAwakening) return;
     if (targetMode === "bouquet") {
       const t = window.setTimeout(
         () => onInteractionStateChangeRef.current?.("bouquet"),
@@ -147,7 +238,7 @@ export function StargazerScene({
       reducedMotion ? 350 : 2100
     );
     return () => window.clearTimeout(t);
-  }, [reducedMotion, targetMode, webglFailed]);
+  }, [awaitingAwakening, reducedMotion, targetMode, webglFailed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -189,6 +280,7 @@ export function StargazerScene({
     let ptsBuf: { buffer: WebGLBuffer; count: number } | null = null;
     let hairBuf: { buffer: WebGLBuffer; count: number } | null = null;
     let connBuf: { buffer: WebGLBuffer; count: number } | null = null;
+    let awakeningRenderer: AwakeningRenderer | null = null;
 
     const cleanupResources = () => {
       if (rafId) {
@@ -196,6 +288,8 @@ export function StargazerScene({
         rafId = 0;
       }
       scheduleRedrawRef.current = null;
+      awakeningRenderer?.dispose();
+      awakeningRenderer = null;
       if (ptsBuf) context.deleteBuffer(ptsBuf.buffer);
       if (hairBuf) context.deleteBuffer(hairBuf.buffer);
       if (connBuf) context.deleteBuffer(connBuf.buffer);
@@ -230,42 +324,51 @@ export function StargazerScene({
         );
       }
 
-      context.useProgram(program);
+      const flowerProgram = program;
+      context.useProgram(flowerProgram);
 
       const attribs = {
-        aPos: context.getAttribLocation(program, "aPos"),
-        aCol: context.getAttribLocation(program, "aCol"),
-        aVec: context.getAttribLocation(program, "aVec"),
-        aSF: context.getAttribLocation(program, "aSF"),
-        aMeta: context.getAttribLocation(program, "aMeta"),
+        aPos: context.getAttribLocation(flowerProgram, "aPos"),
+        aCol: context.getAttribLocation(flowerProgram, "aCol"),
+        aVec: context.getAttribLocation(flowerProgram, "aVec"),
+        aSF: context.getAttribLocation(flowerProgram, "aSF"),
+        aMeta: context.getAttribLocation(flowerProgram, "aMeta"),
       };
 
       const uniforms = {
-        uR: context.getUniformLocation(program, "uR"),
-        uT: context.getUniformLocation(program, "uT"),
-        uF: context.getUniformLocation(program, "uF"),
-        uAsp: context.getUniformLocation(program, "uAsp"),
-        uPs: context.getUniformLocation(program, "uPs"),
-        uAlpha: context.getUniformLocation(program, "uAlpha"),
-        uBias: context.getUniformLocation(program, "uBias"),
-        uHair: context.getUniformLocation(program, "uHair"),
-        uMotion: context.getUniformLocation(program, "uMotion"),
-        uBouquetShift: context.getUniformLocation(program, "uBouquetShift"),
-        uTouchPulse: context.getUniformLocation(program, "uTouchPulse"),
-        uYOffset: context.getUniformLocation(program, "uYOffset"),
-        uPan: context.getUniformLocation(program, "uPan"),
-        uAnchorShift: context.getUniformLocation(program, "uAnchorShift"),
-        uCenter0: context.getUniformLocation(program, "uCenter0"),
-        uCenter1: context.getUniformLocation(program, "uCenter1"),
-        uCenter2: context.getUniformLocation(program, "uCenter2"),
-        uCenter3: context.getUniformLocation(program, "uCenter3"),
-        uAxis0: context.getUniformLocation(program, "uAxis0"),
-        uAxis1: context.getUniformLocation(program, "uAxis1"),
-        uAxis2: context.getUniformLocation(program, "uAxis2"),
-        uAxis3: context.getUniformLocation(program, "uAxis3"),
-        uFlowerReveal: context.getUniformLocation(program, "uFlowerReveal"),
-        uFlowerOpen: context.getUniformLocation(program, "uFlowerOpen"),
-        uStemGrowth: context.getUniformLocation(program, "uStemGrowth"),
+        uR: context.getUniformLocation(flowerProgram, "uR"),
+        uT: context.getUniformLocation(flowerProgram, "uT"),
+        uF: context.getUniformLocation(flowerProgram, "uF"),
+        uAsp: context.getUniformLocation(flowerProgram, "uAsp"),
+        uPs: context.getUniformLocation(flowerProgram, "uPs"),
+        uAlpha: context.getUniformLocation(flowerProgram, "uAlpha"),
+        uBias: context.getUniformLocation(flowerProgram, "uBias"),
+        uHair: context.getUniformLocation(flowerProgram, "uHair"),
+        uMotion: context.getUniformLocation(flowerProgram, "uMotion"),
+        uBouquetShift: context.getUniformLocation(
+          flowerProgram,
+          "uBouquetShift"
+        ),
+        uTouchPulse: context.getUniformLocation(flowerProgram, "uTouchPulse"),
+        uYOffset: context.getUniformLocation(flowerProgram, "uYOffset"),
+        uAwaken: context.getUniformLocation(flowerProgram, "uAwaken"),
+        uAwakenWave: context.getUniformLocation(flowerProgram, "uAwakenWave"),
+        uPan: context.getUniformLocation(flowerProgram, "uPan"),
+        uAnchorShift: context.getUniformLocation(flowerProgram, "uAnchorShift"),
+        uCenter0: context.getUniformLocation(flowerProgram, "uCenter0"),
+        uCenter1: context.getUniformLocation(flowerProgram, "uCenter1"),
+        uCenter2: context.getUniformLocation(flowerProgram, "uCenter2"),
+        uCenter3: context.getUniformLocation(flowerProgram, "uCenter3"),
+        uAxis0: context.getUniformLocation(flowerProgram, "uAxis0"),
+        uAxis1: context.getUniformLocation(flowerProgram, "uAxis1"),
+        uAxis2: context.getUniformLocation(flowerProgram, "uAxis2"),
+        uAxis3: context.getUniformLocation(flowerProgram, "uAxis3"),
+        uFlowerReveal: context.getUniformLocation(
+          flowerProgram,
+          "uFlowerReveal"
+        ),
+        uFlowerOpen: context.getUniformLocation(flowerProgram, "uFlowerOpen"),
+        uStemGrowth: context.getUniformLocation(flowerProgram, "uStemGrowth"),
       };
 
       const isCompactDevice =
@@ -295,6 +398,8 @@ export function StargazerScene({
       context.uniform3fv(uniforms.uAxis1, geometry.flowers[1].axis);
       context.uniform3fv(uniforms.uAxis2, geometry.flowers[2].axis);
       context.uniform3fv(uniforms.uAxis3, geometry.flowers[3].axis);
+
+      awakeningRenderer = new AwakeningRenderer(context);
 
       const bindAttributes = (buffer: WebGLBuffer) => {
         context.bindBuffer(context.ARRAY_BUFFER, buffer);
@@ -347,11 +452,33 @@ export function StargazerScene({
 
       let width = 1;
       let height = 1;
+      let dpr = 1;
       let t = 0;
       let revealProgress = 0;
       let transformProgress = 0;
       let reportedInitialReady = false;
       let lastReportedInteraction: FlowerInteractionState = "single";
+
+      // Awakening choreography state
+      let timeSinceReady = 0;
+      let demoStarted = false;
+      let demoFinished = false;
+      let demoElapsed = 0;
+      let demoDismissFade = 1;
+
+      let holdProgress = 0;
+      let touchAlpha = 0;
+      let streamFade = 0;
+      let rippleTime = 0;
+      let touchNdcX = 0.22;
+      let touchNdcY = -0.32;
+      let lastChargingState = false;
+
+      let energyTransferLocked = false;
+      let energyTransferProgress = 0;
+      let autoBouquetSignaled = false;
+      let seenKeyboardTrigger = pointerInputRef.current.keyboardTriggerCount;
+
       let lastNow = performance.now();
 
       const scheduleDraw = () => {
@@ -365,7 +492,7 @@ export function StargazerScene({
       const handleResize = () => {
         if (disposed) return;
         const maxDpr = isCompactDevice ? 1.75 : 2;
-        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
         width = Math.max(1, targetCanvas.clientWidth || window.innerWidth);
         height = Math.max(1, targetCanvas.clientHeight || window.innerHeight);
         targetCanvas.width = Math.round(width * dpr);
@@ -382,6 +509,9 @@ export function StargazerScene({
 
       const pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false };
       const updatePointerFromEvent = (e: PointerEvent) => {
+        if (e.type === "pointerdown") {
+          scheduleDraw();
+        }
         if (reducedMotionRef.current) return;
         const rect = targetCanvas.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
@@ -450,6 +580,123 @@ export function StargazerScene({
           onInitialReadyRef.current?.();
         }
 
+        const input = pointerInputRef.current;
+
+        // 1. One-time invitation demonstration
+        if (reportedInitialReady && awaitingAwakeningRef.current && !isReduced) {
+          timeSinceReady += dt * 1000;
+          if (!demoStarted && timeSinceReady >= ANIMATION_TIMING.invitationDelayMs) {
+            demoStarted = true;
+          }
+          if (demoStarted && !demoFinished) {
+            demoElapsed += dt * 1000;
+            if (demoElapsed >= ANIMATION_TIMING.invitationDemoMs) {
+              demoFinished = true;
+              onInvitationCompleteRef.current?.();
+            }
+          }
+        }
+
+        // 2. Touch-and-hold awakening & keyboard activation
+        if (input.keyboardTriggerCount !== seenKeyboardTrigger) {
+          seenKeyboardTrigger = input.keyboardTriggerCount;
+          if (awaitingAwakeningRef.current && !energyTransferLocked) {
+            touchNdcX = 0.22;
+            touchNdcY = -0.32;
+            holdProgress = 1;
+            touchAlpha = 1;
+            streamFade = 1;
+            energyTransferLocked = true;
+            demoDismissFade = 0;
+            if (!demoFinished) {
+              demoFinished = true;
+              onInvitationCompleteRef.current?.();
+            }
+          }
+        }
+
+        if (awaitingAwakeningRef.current && !energyTransferLocked) {
+          if (input.isHolding) {
+            const rect = targetCanvas.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const targetX = clamp01((input.clientX - rect.left) / rect.width) * 2 - 1;
+              const targetY =
+                1 - clamp01((input.clientY - rect.top) / rect.height) * 2;
+              const follow = touchAlpha < 0.05 ? 1 : 0.24;
+              touchNdcX += (targetX - touchNdcX) * follow;
+              touchNdcY += (targetY - touchNdcY) * follow;
+            }
+
+            if (!lastChargingState) {
+              lastChargingState = true;
+              onChargingChangeRef.current?.(true);
+            }
+
+            demoDismissFade = Math.max(0, demoDismissFade - dt * 3.5);
+            touchAlpha = Math.min(1, touchAlpha + dt * 4.5);
+            streamFade = Math.min(1, streamFade + dt * 3.2);
+            rippleTime += dt;
+
+            const holdRate = isReduced
+              ? 1 / 0.45
+              : 1000 / ANIMATION_TIMING.touchHoldDurationMs;
+            holdProgress = Math.min(1, holdProgress + dt * holdRate);
+
+            if (holdProgress >= 1) {
+              energyTransferLocked = true;
+              if (!demoFinished) {
+                demoFinished = true;
+                onInvitationCompleteRef.current?.();
+              }
+            }
+          } else {
+            if (lastChargingState) {
+              lastChargingState = false;
+              onChargingChangeRef.current?.(false);
+            }
+            const releaseFadeRate = 1000 / ANIMATION_TIMING.touchReleaseFadeMs;
+            touchAlpha = Math.max(0, touchAlpha - dt * releaseFadeRate);
+            streamFade = Math.max(0, streamFade - dt * releaseFadeRate * 1.2);
+            holdProgress = Math.max(0, holdProgress - dt * 1.6);
+            rippleTime += dt * 0.5;
+          }
+        }
+
+        // 3. Energy transfer -> flower awakening -> continuous bouquet transformation
+        let awakenIntensity = holdProgress * 0.28 * streamFade;
+        let awakenWave = 0;
+        let streamHead = clamp01((holdProgress - 0.1) / 0.72);
+        let streamTail = 0;
+
+        if (energyTransferLocked) {
+          if (isReduced) {
+            energyTransferProgress = 1;
+          } else {
+            energyTransferProgress = Math.min(
+              1,
+              energyTransferProgress +
+                (dt * 1000) / ANIMATION_TIMING.energyTransferMs
+            );
+          }
+
+          const et = energyTransferProgress;
+          streamHead = 1;
+          streamTail = easeOutCubic(windowRange(et, 0.0, 0.52));
+          touchAlpha = 1 - easeOutCubic(windowRange(et, 0.0, 0.35));
+          streamFade = 1 - easeOutCubic(windowRange(et, 0.38, 0.65));
+
+          awakenWave = easeInOutCubic(windowRange(et, 0.16, 0.95));
+          const bell = Math.sin(clamp01(windowRange(et, 0.08, 1.0)) * Math.PI);
+          awakenIntensity = Math.max(awakenIntensity, bell * 0.95);
+
+          // Seamlessly hand off into the existing 1-to-4 bouquet transformation
+          if (et >= 0.66 && !autoBouquetSignaled) {
+            autoBouquetSignaled = true;
+            onAwakeningTriggeredRef.current?.();
+          }
+        }
+
+        // 4. Reversible bouquet state progress
         const desiredTarget = targetModeRef.current === "bouquet" ? 1 : 0;
 
         if (isReduced) {
@@ -488,6 +735,7 @@ export function StargazerScene({
 
         if (
           reportedInitialReady &&
+          !awaitingAwakeningRef.current &&
           nextInteractionState !== lastReportedInteraction
         ) {
           lastReportedInteraction = nextInteractionState;
@@ -497,21 +745,17 @@ export function StargazerScene({
         const reveal0 = easeOutCubic(revealProgress);
         const tp = transformProgress;
 
-        // Smooth decaying organic impulse triggered on touch in either direction
         const touchPulse = Math.sin(touchImpulseRef.current * Math.PI);
         const touchSwayCalm = 1 - 0.55 * touchPulse;
 
-        // Phase 02: Original flower opens & glides gently into crown position
         const open0 = easeOutCubic(windowRange(tp, 0.06, 0.44));
         const bouquetShift = easeInOutCubic(windowRange(tp, 0.08, 0.78));
 
-        // Phase 03: Stems develop upward (central stem first, then companions)
         const stem0 = easeOutCubic(windowRange(tp, 0.12, 0.42));
         const stem1 = easeOutCubic(windowRange(tp, 0.22, 0.54));
         const stem2 = easeOutCubic(windowRange(tp, 0.32, 0.64));
         const stem3 = easeOutCubic(windowRange(tp, 0.42, 0.74));
 
-        // Phase 04: Three companion Stargazers emerge & bloom in staggered sequence
         const rev1 = easeOutCubic(windowRange(tp, 0.36, 0.62));
         const open1 = easeInOutCubic(windowRange(tp, 0.42, 0.76));
 
@@ -563,13 +807,11 @@ export function StargazerScene({
 
         const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
 
-        // Smooth camera pull-back from solitary flower framing to enlarged (~15-17% larger) 4-flower bouquet framing
         const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
         const focalBouquet = Math.min(6 / 1.98, (6 * asp) / 1.84);
         const focal =
           focalSingle + (focalBouquet - focalSingle) * bouquetShift;
 
-        // Balanced upward lift in bouquet state so the enlarged bouquet sits cleanly above the bottom title
         const targetLift = asp > 1 ? 0.2 : 0.22;
         const yOffset = targetLift * bouquetShift;
 
@@ -580,6 +822,10 @@ export function StargazerScene({
         );
         const ptSize = isCompactDevice ? basePtSize * 1.12 : basePtSize;
 
+        const panX = motion * pointer.x * 0.045;
+        const panY = motion * -pointer.y * 0.035;
+
+        context.useProgram(flowerProgram);
         context.depthMask(true);
         // #050505 = (5/255, 5/255, 5/255)
         context.clearColor(0.0196, 0.0196, 0.0196, 1);
@@ -600,11 +846,9 @@ export function StargazerScene({
         context.uniform1f(uniforms.uBouquetShift, bouquetShift);
         context.uniform1f(uniforms.uTouchPulse, touchPulse);
         context.uniform1f(uniforms.uYOffset, yOffset);
-        context.uniform2f(
-          uniforms.uPan,
-          motion * pointer.x * 0.045,
-          motion * -pointer.y * 0.035
-        );
+        context.uniform1f(uniforms.uAwaken, awakenIntensity);
+        context.uniform1f(uniforms.uAwakenWave, awakenWave);
+        context.uniform2f(uniforms.uPan, panX, panY);
 
         context.uniform4f(uniforms.uFlowerReveal, reveal0, rev1, rev2, rev3);
         context.uniform4f(uniforms.uFlowerOpen, open0, open1, open2, open3);
@@ -643,11 +887,61 @@ export function StargazerScene({
           context.drawArrays(context.LINES, 0, hairDrawCount);
         }
 
-        // In reduced-motion mode, stop scheduling frames once the current target state settles
+        // Compute one-time demo particle/ring parameters
+        let demoPosX = 0;
+        let demoPosY = 0;
+        let demoParticleAlpha = 0;
+        let demoRingAlpha = 0;
+        let demoFill = 0;
+
+        if (demoStarted && !demoFinished && demoDismissFade > 0.01) {
+          const dp = clamp01(demoElapsed / ANIMATION_TIMING.invitationDemoMs);
+          const targetX = asp < 0.75 ? 0.24 : 0.18;
+          const targetY = asp < 0.75 ? -0.32 : -0.34;
+          const drift = easeInOutCubic(windowRange(dp, 0.0, 0.34));
+          const arcLift = Math.sin(drift * Math.PI) * 0.08;
+          demoPosX = targetX * drift + arcLift;
+          demoPosY = targetY * drift;
+
+          const emergeFade = easeOutCubic(windowRange(dp, 0.0, 0.12));
+          const endFade = 1 - easeOutCubic(windowRange(dp, 0.82, 1.0));
+          demoParticleAlpha = emergeFade * endFade * demoDismissFade;
+
+          const ringIn = easeOutCubic(windowRange(dp, 0.34, 0.46));
+          demoRingAlpha = ringIn * endFade * demoDismissFade;
+          demoFill = easeInOutCubic(windowRange(dp, 0.44, 0.8));
+        }
+
+        // Render pollen, invitation demo, touch ripple/glow, and curved energy stream in same WebGL context
+        const flowerCenterNdcX = (panX * focal) / Math.max(0.2, asp) / 6;
+        const flowerCenterNdcY = (panY * focal) / 6;
+
+        awakeningRenderer?.render({
+          aspect: asp,
+          dpr,
+          time: t,
+          pollenVisibility: reveal0 * (1 - 0.8 * bouquetShift),
+          touchNdc: [touchNdcX, touchNdcY],
+          touchAlpha,
+          holdProgress,
+          rippleTime,
+          streamActive: streamFade,
+          streamHead,
+          streamTail,
+          flowerTargetNdc: [flowerCenterNdcX, flowerCenterNdcY],
+          demoPosNdc: [demoPosX, demoPosY],
+          demoParticleAlpha,
+          demoRingAlpha,
+          demoFill,
+          reducedMotion: isReduced,
+        });
+
         const settledReduced =
           isReduced &&
           activeRef.current &&
           revealProgress >= 1 &&
+          !input.isHolding &&
+          !energyTransferLocked &&
           transformProgress === desiredTarget;
 
         if (settledReduced) {
@@ -691,7 +985,7 @@ export function StargazerScene({
         window.clearTimeout(id);
       };
     }
-  }, []);
+  }, [pointerInputRef]);
 
   if (webglFailed) {
     return (

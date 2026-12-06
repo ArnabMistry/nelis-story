@@ -11,7 +11,7 @@ attribute vec4 aMeta; // x: partId (0..3 flowers, 10..13 stems), y: uParam, z: r
 
 uniform mat3 uR;
 uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uMotion;
-uniform float uBouquetShift, uTouchPulse, uYOffset;
+uniform float uBouquetShift, uTouchPulse, uYOffset, uAwaken, uAwakenWave;
 uniform vec2 uPan;
 uniform vec3 uAnchorShift;
 uniform vec3 uCenter0, uCenter1, uCenter2, uCenter3;
@@ -75,11 +75,11 @@ void main() {
     vec3 rad = rel - fAxis * dot(rel, fAxis);
 
     if (fMask.x > 0.5) {
-      // Original solitary flower: blooms slightly wider in Phase 02 & pulses subtly on touch
-      float openAmt = flowerOpen * uParam;
+      // Original solitary flower: blooms slightly wider in Phase 02 & responds to awakening energy
+      float openAmt = (flowerOpen + 0.22 * uAwaken) * uParam;
       p += rad * (0.11 * openAmt + 0.04 * uTouchPulse * uParam);
       p -= fAxis * (0.05 * openAmt);
-      p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.02 * uTouchPulse);
+      p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.025 * uAwaken + 0.02 * uTouchPulse);
 
       // Gentle inward settle during initial emergence
       float invReveal = 1.0 - flowerRev;
@@ -138,7 +138,29 @@ void main() {
   float alpha = uAlpha * (1.0 - 0.45 * tip) * reveal;
   // Blend points toward #050505 (0.0196) during fade-in so emergence is seamless
   vec3 bgBase = vec3(0.0196);
-  vec3 outCol = mix(bgBase, aCol, reveal);
+  vec3 litCol = aCol;
+
+  // Phase Three awakening illumination on the hero flower & central stem
+  if (uAwaken > 0.001) {
+    vec3 champagne = vec3(1.0, 0.87, 0.80);
+    vec3 goldenPink = vec3(1.0, 0.78, 0.72);
+    if (partId < 0.5) {
+      float centerGlow = (1.0 - smoothstep(0.0, 0.36, uParam)) * 0.42 * uAwaken;
+      float stamenGlow = (role > 0.5 && role < 1.5) ? 0.48 * uAwaken : 0.0;
+      float waveDist = abs(uParam - uAwakenWave);
+      float petalWave = (role < 0.5)
+        ? (1.0 - smoothstep(0.0, 0.28, waveDist)) * 0.28 * uAwaken
+        : 0.0;
+      litCol = mix(litCol, champagne, clamp(centerGlow + petalWave, 0.0, 0.55));
+      litCol = mix(litCol, goldenPink, clamp(stamenGlow, 0.0, 0.55));
+    } else if (abs(partId - 10.0) < 0.5) {
+      float stemPulsePos = 1.0 - uAwakenWave;
+      float stemPulse = (1.0 - smoothstep(0.0, 0.25, abs(uParam - stemPulsePos))) * 0.45 * uAwaken;
+      litCol = mix(litCol, champagne, stemPulse);
+    }
+  }
+
+  vec3 outCol = mix(bgBase, litCol, reveal);
   vC = vec4(outCol, alpha);
 }
 `;

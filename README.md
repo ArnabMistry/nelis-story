@@ -5,7 +5,7 @@ A personal, mobile-first interactive storytelling web application built with Nex
 ## Opening Experience
 
 - **Prologue & Name Retention:** Opens onto a `#050505` midnight-black canvas with `Cormorant Garamond` serif typography (`#F5EDE4`), presenting four sequential statements using the grapheme-based layout-preserving typewriter (`TypewriterText.tsx` & `typewriter.ts`) culminating in *"Until one October, the universe led me to Neli."* — where surrounding words dissolve into darkness while `Neli` remains stationary in crimson (`#B21F3B`).
-- **Interactive Stargazer Reveal & Reversible 1-to-4 Bouquet:** Emerges as a single interactive procedural Stargazer lily with pointer/touch tilt and parallax, returning smoothly to its resting sway on release. Activating the flower triggers a continuous, reversible 4-phase botanical transformation (`single` ↔ `expanding` ↔ `bouquet` ↔ `collapsing`): touch response, hero petal opening, staggered growth of four curved stems, and staggered bud-to-bloom unfurling of three companion Stargazers, followed by a camera pull-back and the closing title card (*"Strangers Until October — A story yet to unfold."*).
+- **Interactive Awakening & Reversible 1-to-4 Bouquet:** A solitary Stargazer floats with subtle glowing pollen. A one-time visual invitation particle drifts outward and fills a luminous ring. Touching and holding anywhere gathers champagne-pink ripples and draws a curved Bezier energy filament into the flower's heart, illuminating its stamens and petals before triggering the continuous, reversible 4-phase bouquet transformation (`single` ↔ `expanding` ↔ `bouquet` ↔ `collapsing`) and the closing title card (*"Strangers Until October — A story yet to unfold."*).
 - **Accessibility & Fallback:** Full `prefers-reduced-motion` support, keyboard-accessible flower activation (`Enter` / `Space`), polite screen-reader announcements, and an SVG 1-to-4 bouquet fallback (`src/components/flower/FlowerFallback.tsx`) when WebGL is unavailable.
 
 ## Tech Stack
@@ -42,8 +42,9 @@ src/
     audio/
       types.ts                          # Sound architecture contract (silent by default)
     flower/
+      awakeningRenderer.ts              # Single-context WebGL pollen, demo ring, ripple & curved stream
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata
-      stargazerShaders.ts               # GLSL vertex/fragment shaders for bloom, stem growth & pullback
+      stargazerShaders.ts               # GLSL vertex/fragment shaders for awakening, bloom & pullback
   types/
     story.ts                            # OpeningState & narrative configuration types
 ```
@@ -60,6 +61,7 @@ The procedural 3D Stargazer lily geometry and point-line shader aesthetic are ad
 - Restructured `src/lib/flower/stargazerGeometry.ts` to pack a solitary hero Stargazer (`Flower 0`) first for lightweight initial drawing, followed by four curved Bezier stems and three companion Stargazers (`Flowers 1–3`) in the same shared buffers with per-vertex metadata (`aMeta`).
 - Extended `src/lib/flower/stargazerShaders.ts` to support single-context 1-to-4 botanical growth: hero petal expansion, staggered stem emergence with root-shadow fade, staggered bud-to-bloom petal unfolding, camera pull-back, pointer parallax, and `prefers-reduced-motion` static rendering.
 - Managed WebGL initialization, `ResizeObserver`, unified pointer events, `visibilitychange` pausing, context-loss recovery, and GPU disposal inside `src/components/flower/StargazerScene.tsx`, paired with lazy loading (`next/dynamic`) and a 1-to-4 SVG fallback (`src/components/flower/FlowerFallback.tsx`).
+- Integrated subtle champagne-pink touch ripples, invitation ring, glowing pollen, and curved energy filament into the same WebGL context (`src/lib/flower/awakeningRenderer.ts`), drawing selective inspiration from React Bits (`GlowCursor` and `SplashCursor`) without duplicating WebGL contexts or animation loops.
 
 ## Local Development
 

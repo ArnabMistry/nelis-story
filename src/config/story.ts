@@ -37,6 +37,9 @@ export const OPENING_SCRIPT: readonly OpeningBeat[] = [
   },
 ];
 
+export const OPENING_INVITATION_LINE =
+  "A little touch from you, and something beautiful will bloom.";
+
 export const OPENING_TITLE: OpeningTitleConfig = {
   title: "Strangers Until October",
   subtitle: "A story yet to unfold.",

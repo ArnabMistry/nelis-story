@@ -21,6 +21,16 @@ export const ANIMATION_TIMING = {
   glowFadeInMs: 1300,
   /** Initial solitary Stargazer lily materialization duration. */
   flowerRevealMs: 2200,
+  /** Brief pause after solitary flower settles before the one-time invitation begins. */
+  invitationDelayMs: 900,
+  /** Total duration of the one-time visual hold demonstration. */
+  invitationDemoMs: 5200,
+  /** Touch-and-hold duration required to gather sufficient energy. */
+  touchHoldDurationMs: 1700,
+  /** Graceful fade-out duration when a touch-and-hold is released early. */
+  touchReleaseFadeMs: 550,
+  /** Energy wave travelling from stream into the flower heart and petals. */
+  energyTransferMs: 950,
   /** Continuous procedural transformation from 1 Stargazer to a 4-flower bouquet. */
   bouquetTransformMs: 4200,
   /** Smooth reverse transformation from 4-flower bouquet back to 1 Stargazer. */

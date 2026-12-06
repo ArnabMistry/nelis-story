@@ -2,8 +2,13 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AwakeningPointerInput } from "@/components/flower/StargazerScene";
 import { ANIMATION_TIMING } from "@/config/animation";
-import { OPENING_SCRIPT, OPENING_TITLE } from "@/config/story";
+import {
+  OPENING_INVITATION_LINE,
+  OPENING_SCRIPT,
+  OPENING_TITLE,
+} from "@/config/story";
 import {
   getNextCharDelayMs,
   segmentGraphemes,
@@ -45,6 +50,11 @@ export function StoryExperience() {
 
   const [glowVisible, setGlowVisible] = useState(false);
   const [flowerReady, setFlowerReady] = useState(false);
+  const [awaitingAwakening, setAwaitingAwakening] = useState(true);
+  const [showInvitationLine, setShowInvitationLine] = useState(false);
+  const [hasInteractedWithFlower, setHasInteractedWithFlower] = useState(false);
+  const [isCharging, setIsCharging] = useState(false);
+
   const [flowerTargetMode, setFlowerTargetMode] = useState<"single" | "bouquet">(
     "single"
   );
@@ -52,6 +62,12 @@ export function StoryExperience() {
     useState<FlowerInteractionState>("single");
   const [showReplay, setShowReplay] = useState(false);
 
+  const pointerInputRef = useRef<AwakeningPointerInput>({
+    isHolding: false,
+    clientX: 0,
+    clientY: 0,
+    keyboardTriggerCount: 0,
+  });
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
   const dragMovedRef = useRef(false);
 
@@ -163,7 +179,6 @@ export function StoryExperience() {
               : state === "sentence-02"
                 ? "sentence-03"
                 : "name-reveal";
-          // Mount next sentence invisibly in its final layout before typing begins
           setRevealedCount(0);
           setBeatPhase("dark");
           setState(nextState);
@@ -256,12 +271,39 @@ export function StoryExperience() {
     totalGraphemes,
   ]);
 
+  // Fade in the gentle poetic invitation line shortly after the solitary Stargazer settles
+  useEffect(() => {
+    if (!flowerReady || !awaitingAwakening || hasInteractedWithFlower) {
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setShowInvitationLine(true),
+      reducedMotion ? 200 : 450
+    );
+    return () => window.clearTimeout(timer);
+  }, [awaitingAwakening, flowerReady, hasInteractedWithFlower, reducedMotion]);
+
   const handleFlowerInitialReady = useCallback(() => {
     setFlowerReady(true);
     setFlowerInteractionState("single");
     setState((current) =>
       current === "flower-intro" ? "flower-interactive" : current
     );
+  }, []);
+
+  const handleAwakeningTriggered = useCallback(() => {
+    pointerInputRef.current.isHolding = false;
+    setIsCharging(false);
+    setAwaitingAwakening(false);
+    setFlowerTargetMode("bouquet");
+    setFlowerInteractionState("expanding");
+    setState((current) =>
+      current === "flower-interactive" ? "bouquet-transforming" : current
+    );
+  }, []);
+
+  const handleChargingChange = useCallback((charging: boolean) => {
+    setIsCharging(charging);
   }, []);
 
   const handleInteractionStateChange = useCallback(
@@ -276,8 +318,58 @@ export function StoryExperience() {
     []
   );
 
-  const toggleFlowerComposition = useCallback(() => {
-    if (!flowerReady) return;
+  // Touch-and-hold handlers during The Awakening phase, and tap-to-toggle once bouquet has formed
+  const handleSurfacePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!flowerReady) return;
+
+      if (awaitingAwakening) {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Ignore pointer capture failure on synthetic/non-capturable events
+        }
+        pointerInputRef.current.isHolding = true;
+        pointerInputRef.current.clientX = event.clientX;
+        pointerInputRef.current.clientY = event.clientY;
+        setHasInteractedWithFlower(true);
+        return;
+      }
+
+      pointerDownPos.current = { x: event.clientX, y: event.clientY };
+      dragMovedRef.current = false;
+    },
+    [awaitingAwakening, flowerReady]
+  );
+
+  const handleSurfacePointerMove = useCallback(
+    (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (awaitingAwakening) {
+        if (pointerInputRef.current.isHolding) {
+          pointerInputRef.current.clientX = event.clientX;
+          pointerInputRef.current.clientY = event.clientY;
+        }
+        return;
+      }
+
+      if (!pointerDownPos.current) return;
+      const dx = event.clientX - pointerDownPos.current.x;
+      const dy = event.clientY - pointerDownPos.current.y;
+      if (Math.hypot(dx, dy) > 16) {
+        dragMovedRef.current = true;
+      }
+    },
+    [awaitingAwakening]
+  );
+
+  const handleSurfacePointerRelease = useCallback(() => {
+    if (awaitingAwakening) {
+      pointerInputRef.current.isHolding = false;
+    }
+  }, [awaitingAwakening]);
+
+  const togglePostAwakeningFlower = useCallback(() => {
+    if (!flowerReady || awaitingAwakening) return;
 
     if (flowerInteractionState === "single") {
       setFlowerTargetMode("bouquet");
@@ -292,42 +384,49 @@ export function StoryExperience() {
       setFlowerTargetMode("single");
       setFlowerInteractionState("collapsing");
     }
-    // Safely ignore taps while expanding or collapsing
-  }, [flowerInteractionState, flowerReady]);
+  }, [awaitingAwakening, flowerInteractionState, flowerReady]);
 
-  const handlePointerDown = useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      pointerDownPos.current = { x: event.clientX, y: event.clientY };
-      dragMovedRef.current = false;
-    },
-    []
-  );
-
-  const handlePointerMove = useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (!pointerDownPos.current) return;
-      const dx = event.clientX - pointerDownPos.current.x;
-      const dy = event.clientY - pointerDownPos.current.y;
-      if (Math.hypot(dx, dy) > 16) {
-        dragMovedRef.current = true;
-      }
-    },
-    []
-  );
-
-  const handleFlowerActivate = useCallback(() => {
+  const handleSurfaceClick = useCallback(() => {
+    if (awaitingAwakening) {
+      // Ordinary quick taps never trigger awakening; holding or keyboard activation is required
+      return;
+    }
     if (dragMovedRef.current) {
       dragMovedRef.current = false;
       pointerDownPos.current = null;
       return;
     }
     pointerDownPos.current = null;
-    toggleFlowerComposition();
-  }, [toggleFlowerComposition]);
+    togglePostAwakeningFlower();
+  }, [awaitingAwakening, togglePostAwakeningFlower]);
+
+  const handleSurfaceKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (!flowerReady) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+
+      if (awaitingAwakening) {
+        event.preventDefault();
+        setHasInteractedWithFlower(true);
+        pointerInputRef.current.keyboardTriggerCount += 1;
+      }
+    },
+    [awaitingAwakening, flowerReady]
+  );
 
   const handleReplay = useCallback(() => {
+    pointerInputRef.current = {
+      isHolding: false,
+      clientX: 0,
+      clientY: 0,
+      keyboardTriggerCount: 0,
+    };
     setGlowVisible(false);
     setFlowerReady(false);
+    setAwaitingAwakening(true);
+    setShowInvitationLine(false);
+    setHasInteractedWithFlower(false);
+    setIsCharging(false);
     setFlowerTargetMode("single");
     setFlowerInteractionState("single");
     setShowReplay(false);
@@ -353,26 +452,33 @@ export function StoryExperience() {
   const shouldMountFlower = !isTextPhase;
   const canInteractWithFlower =
     flowerReady &&
-    (flowerInteractionState === "single" ||
+    (awaitingAwakening ||
+      flowerInteractionState === "single" ||
       flowerInteractionState === "bouquet");
   const isBouquetGlow =
     flowerTargetMode === "bouquet" ||
     flowerInteractionState === "bouquet" ||
     flowerInteractionState === "expanding";
   const isTitleVisible = state === "title-reveal";
+  const isInvitationLineVisible =
+    awaitingAwakening && showInvitationLine && !hasInteractedWithFlower;
 
   const statusAnnouncement =
     !flowerReady
       ? ""
-      : flowerInteractionState === "expanding"
-        ? "Three more Stargazer lilies bloom into a bouquet."
-        : flowerInteractionState === "collapsing"
-          ? "The bouquet gently returns to a single Stargazer lily."
-          : state === "title-reveal" && flowerInteractionState === "bouquet"
-            ? `${OPENING_TITLE.title}. ${OPENING_TITLE.subtitle}`
-            : flowerInteractionState === "single"
-              ? "A single pink Stargazer lily rests in darkness. Activate to bloom a bouquet of four."
-              : "A bouquet of four pink Stargazer lilies. Activate to return to a single flower.";
+      : awaitingAwakening
+        ? isCharging
+          ? "Gathering light toward the Stargazer lily."
+          : OPENING_INVITATION_LINE
+        : flowerInteractionState === "expanding"
+          ? "Three more Stargazer lilies bloom into a bouquet."
+          : flowerInteractionState === "collapsing"
+            ? "The bouquet gently returns to a single Stargazer lily."
+            : state === "title-reveal" && flowerInteractionState === "bouquet"
+              ? `${OPENING_TITLE.title}. ${OPENING_TITLE.subtitle}`
+              : flowerInteractionState === "single"
+                ? "A single pink Stargazer lily rests in darkness. Activate to bloom a bouquet of four."
+                : "A bouquet of four pink Stargazer lilies. Activate to return to a single flower.";
 
   return (
     <main
@@ -412,7 +518,7 @@ export function StoryExperience() {
         </section>
       )}
 
-      {/* Lazy-loaded WebGL Stargazer reveal, reversible 1<->4 bouquet interaction, and title */}
+      {/* Lazy-loaded WebGL Stargazer awakening, reversible bouquet, and closing title */}
       {shouldMountFlower && (
         <section
           key={`flower-${runKey}`}
@@ -427,7 +533,11 @@ export function StoryExperience() {
             <StargazerScene
               active={shouldMountFlower}
               targetMode={flowerTargetMode}
+              awaitingAwakening={awaitingAwakening}
+              pointerInputRef={pointerInputRef}
               onInitialReady={handleFlowerInitialReady}
+              onAwakeningTriggered={handleAwakeningTriggered}
+              onChargingChange={handleChargingChange}
               onInteractionStateChange={handleInteractionStateChange}
             />
           </div>
@@ -447,26 +557,54 @@ export function StoryExperience() {
             }}
           />
 
-          {/* Keyboard- and touch-accessible flower activation surface */}
+          {/* Full-screen awakening touch-and-hold & post-awakening bouquet toggle surface */}
           {flowerReady && (
             <button
               type="button"
               disabled={!canInteractWithFlower}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onClick={handleFlowerActivate}
+              onPointerDown={handleSurfacePointerDown}
+              onPointerMove={handleSurfacePointerMove}
+              onPointerUp={handleSurfacePointerRelease}
+              onPointerCancel={handleSurfacePointerRelease}
+              onLostPointerCapture={handleSurfacePointerRelease}
+              onClick={handleSurfaceClick}
+              onKeyDown={handleSurfaceKeyDown}
               className={`absolute inset-0 z-10 h-full w-full bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e88ca5]/55 ${
+                awaitingAwakening ? "touch-none" : "touch-manipulation"
+              } ${
                 canInteractWithFlower
                   ? "cursor-pointer pointer-events-auto"
                   : "cursor-default pointer-events-none"
               }`}
               aria-label={
-                flowerInteractionState === "bouquet"
-                  ? "Touch the bouquet to return to a single Stargazer lily"
-                  : "Touch the Stargazer lily to bloom a bouquet of four"
+                awaitingAwakening
+                  ? "Touch and hold anywhere to awaken the Stargazer lily, or press Enter"
+                  : flowerInteractionState === "bouquet"
+                    ? "Touch the bouquet to return to a single Stargazer lily"
+                    : "Touch the Stargazer lily to bloom a bouquet of four"
               }
             />
           )}
+
+          {/* Single romantic invitation line near the solitary flower */}
+          <div
+            className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-7 pb-[max(3.25rem,calc(env(safe-area-inset-bottom)+2.5rem))] text-center"
+            style={{
+              opacity: isInvitationLineVisible ? 1 : 0,
+              transform:
+                reducedMotion || isInvitationLineVisible
+                  ? "translateY(0)"
+                  : "translateY(6px)",
+              transition: reducedMotion
+                ? "opacity 400ms cubic-bezier(0.22, 1, 0.36, 1)"
+                : "opacity 1100ms cubic-bezier(0.22, 1, 0.36, 1), transform 1100ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+            aria-hidden={!isInvitationLineVisible}
+          >
+            <p className="story-subtitle-typography text-[#F5EDE4]/75 max-w-[30ch] sm:max-w-[36ch] m-0">
+              {OPENING_INVITATION_LINE}
+            </p>
+          </div>
 
           {/* Final filmic title card anchored softly near the bottom safe area */}
           <header

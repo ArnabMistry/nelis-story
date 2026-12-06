@@ -10,6 +10,16 @@ export type FlowerInteractionState =
   | "bouquet"
   | "collapsing";
 
+export type AwakeningStage =
+  | "single-flower-idle"
+  | "invitation"
+  | "ready"
+  | "touch-charging"
+  | "energy-transfer"
+  | "flower-awakening"
+  | "bouquet-transforming"
+  | "bouquet-complete";
+
 export type OpeningState =
   | "opening"
   | "sentence-01"
