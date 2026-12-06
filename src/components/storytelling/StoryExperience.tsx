@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BouquetMessageOverlay } from "@/components/bouquet/BouquetMessageOverlay";
 import type { AwakeningPointerInput } from "@/components/flower/StargazerScene";
-import { AnniversaryLetterStage } from "@/components/letter/AnniversaryLetterStage";
+import { AnniversaryLetterScene } from "@/components/letter/AnniversaryLetterScene";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { OPENING_INVITATION_LINE, OPENING_SCRIPT } from "@/config/story";
 import {
@@ -16,6 +16,7 @@ import type {
   FlowerInteractionState,
   OpeningBeat,
   OpeningState,
+  ScreenOrigin,
 } from "@/types/story";
 import { TypewriterText } from "./TypewriterText";
 
@@ -62,6 +63,7 @@ export function StoryExperience() {
   const [flowerInteractionState, setFlowerInteractionState] =
     useState<FlowerInteractionState>("single");
   const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
+  const [heartOrigin, setHeartOrigin] = useState<ScreenOrigin | null>(null);
 
   const pointerInputRef = useRef<AwakeningPointerInput>({
     isHolding: false,
@@ -408,11 +410,16 @@ export function StoryExperience() {
     );
   }, []);
 
-  const handleHeartActivated = useCallback(() => {
+  const handleHeartActivated = useCallback((origin: ScreenOrigin) => {
+    setHeartOrigin(origin);
     setState("heart-journey");
   }, []);
 
-  const handleJourneyComplete = useCallback(() => {
+  const handleFireworkStart = useCallback(() => {
+    setState("firework");
+  }, []);
+
+  const handleLetterEntered = useCallback(() => {
     setState("anniversary-letter");
   }, []);
 
@@ -465,10 +472,14 @@ export function StoryExperience() {
     setFlowerTargetMode("single");
     setFlowerInteractionState("single");
     setBouquetMessageActive(false);
+    setHeartOrigin(null);
     setRevealedCount(0);
     setBeatPhase("dark");
     setRunKey((prev) => prev + 1);
     setState("opening");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
   }, []);
 
   const isTextPhase =
@@ -484,8 +495,8 @@ export function StoryExperience() {
     beatPhase === "holding" ||
     beatPhase === "dissolving";
 
-  const isLetterDestination = state === "anniversary-letter";
-  const shouldMountFlower = !isTextPhase && !isLetterDestination;
+  const isLetterActive = state === "firework" || state === "anniversary-letter";
+  const shouldMountFlower = !isTextPhase && !isLetterActive;
   const isDissolvingToLetter = state === "heart-journey";
 
   const canInteractWithFlower =
@@ -504,8 +515,8 @@ export function StoryExperience() {
   const statusAnnouncement =
     !flowerReady
       ? ""
-      : isDissolvingToLetter
-        ? "Transitioning to the two-month anniversary letter."
+      : isDissolvingToLetter || isLetterActive
+        ? "A spark rises into a firework and reveals the two-month anniversary letter."
         : awaitingAwakening
           ? isCharging
             ? "Gathering light toward the Stargazer lily."
@@ -520,7 +531,7 @@ export function StoryExperience() {
 
   return (
     <main
-      className="relative min-h-story w-full overflow-hidden bg-[#08080C]"
+      className="relative min-h-story w-full overflow-x-hidden bg-[#08080C]"
       aria-label="Strangers Until October"
     >
       {/* Scene 1 — Opening typewriter statements & crimson name retention */}
@@ -584,13 +595,13 @@ export function StoryExperience() {
             {statusAnnouncement}
           </div>
 
-          {/* Flower stage & spotlight (fades smoothly to midnight during Scene 7 journey) */}
+          {/* Flower stage & spotlight (fades smoothly to midnight as spark ascends) */}
           <div
             className="absolute inset-0"
             style={{
               opacity: isDissolvingToLetter ? 0 : 1,
               transition: `opacity ${
-                reducedMotion ? 550 : ANIMATION_TIMING.sceneDissolveMs
+                reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
               }ms cubic-bezier(0.22, 1, 0.36, 1)`,
             }}
           >
@@ -671,7 +682,7 @@ export function StoryExperience() {
             </p>
           </div>
 
-          {/* Scenes 5–7 — Light-written bouquet message, hand-drawn heart, and particle journey */}
+          {/* Scenes 5–6 — Light-written bouquet message & hand-drawn heart */}
           {bouquetMessageActive && (
             <BouquetMessageOverlay
               key={`msg-${runKey}`}
@@ -680,14 +691,22 @@ export function StoryExperience() {
               reducedMotion={reducedMotion}
               onHeartReady={handleHeartReady}
               onHeartActivated={handleHeartActivated}
-              onJourneyComplete={handleJourneyComplete}
             />
           )}
         </section>
       )}
 
-      {/* Scene 7 Destination — Two-Month Anniversary Letter stage */}
-      {isLetterDestination && <AnniversaryLetterStage onReplay={handleReplay} />}
+      {/* Scene 7 — Continuous spark launch, Stargazer firework & particle-to-text anniversary letter */}
+      {heartOrigin && (
+        <AnniversaryLetterScene
+          key={`letter-${runKey}`}
+          heartOrigin={heartOrigin}
+          reducedMotion={reducedMotion}
+          onFireworkStart={handleFireworkStart}
+          onLetterEntered={handleLetterEntered}
+          onReplay={handleReplay}
+        />
+      )}
     </main>
   );
 }

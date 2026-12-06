@@ -7,38 +7,40 @@ A personal, mobile-first interactive storytelling web application dedicated to N
 1. **Scene 1 — Opening Cinematic:** Uninterrupted `#08080C` midnight canvas presenting four sequential statements via the grapheme-based layout-preserving typewriter (`TypewriterText.tsx`), culminating in *"Until one October, the universe led me to Neli."* with `Neli` retained stationary in `#B21F3B` crimson while surrounding text dissolves, plus a discreet `Skip` control.
 2. **Scene 2 & 3 — Single Stargazer & The Awakening:** A solitary procedural WebGL Stargazer floats with subtle glowing pollen and a centered below-petal invitation ring (*"A little touch from you, and something beautiful will bloom."*). Touching and holding anywhere on the screen gathers champagne-pink ripples and draws a curved Bezier energy filament into the flower's heart, illuminating its stamens, petals, and stem.
 3. **Scene 4 — Four-Flower Bouquet Reveal:** Seamlessly transforms the single Stargazer into a natural four-flower bouquet (preserving reversible `single ↔ bouquet` interaction).
-4. **Scene 5 — Light-Written Personal Message:** Sequentially writes *"For my Nelicat."* (`Nelicat` in `#D88A9B` Muted Rose), *"I wish I could place these in your hands myself."*, and *"With love, Arnab."* via a moving champagne-pink ray of light and drifting motes over a single lightweight 2D overlay canvas.
-5. **Scene 6 & 7 — Hand-Drawn Heart & Journey:** A small, slightly imperfect `#B21F3B` crimson SVG heart sketches itself below the signature, performs one gentle heartbeat, and settles into a quiet pulse. Activating the heart sends a glowing crimson particle arcing across the midnight sky as the bouquet, message, and heart dissolve into `#08080C`, transitioning cleanly to the reusable **Two-Month Anniversary Letter** stage (`AnniversaryLetterStage.tsx`).
+4. **Scene 5 & 6 — Light-Written Message & Ambient Heart:** Sequentially writes *"For my Nelicat."* (`Nelicat` in `#D88A9B` Muted Rose), *"I wish I could place these in your hands myself."*, and *"With love, Arnab."* via a moving champagne-pink ray of light, then sketches a slightly imperfect `#B21F3B` crimson SVG heart surrounded by delicate floating firefly particles (`BouquetMessageOverlay.tsx`).
+5. **Scene 7 — Spark Launch, Stargazer Firework & Two-Month Anniversary Letter:** Activating the heart stops ambient fireflies and launches a bright spark from the SVG heart's viewport centre into the upper sky while the bouquet and message fade into `#08080C`. Coordinated by GSAP and a single bounded Canvas 2D `ParticleEngine`, the spark erupts into one celestial Stargazer firework whose live particles curve directly into sampled `Cormorant Garamond` glyph targets (`TextTargetSampler.ts`), forming **"two months of us ♡"**, **"to my babee,"**, **"happy two months, my love."**, and progressively revealing the full scrollable anniversary letter into crisp, selectable HTML (`AnniversaryLetterScene.tsx`).
 
 ## Design System
 
 - **Typography:** `Cormorant Garamond` (primary literary serif) and `DM Sans` (sparingly for metadata and micro-controls).
-- **Palette:** Midnight (`#08080C`), Deep Midnight (`#101014`), Warm Ivory (`#F5EDE4`), Muted Rose (`#D88A9B`), Stargazer Crimson (`#B21F3B`), Dusty Mauve (`#A994A5`).
+- **Palette:** Midnight (`#08080C`), Deep Midnight (`#101014`), Warm Ivory (`#F5EDE4`), Muted Rose (`#D88A9B`), Stargazer Crimson (`#B21F3B`), Dusty Mauve (`#A994A5`), Champagne Light (`#F4DCCB`).
 
 ## Project Structure
 
 ```text
 src/
   app/
-    globals.css                         # Midnight palette tokens, literary & heart animations
+    globals.css                         # Midnight palette tokens, literary, letter & heart animations
     layout.tsx                          # Root metadata, Viewport config, Cormorant Garamond & DM Sans
     page.tsx                            # Main entry route
   components/
     bouquet/
-      BouquetMessageOverlay.tsx         # 2D canvas light-writing reveal & Scene 7 particle journey
+      BouquetMessageOverlay.tsx         # 2D canvas light-writing reveal & ambient heart fireflies
       HandDrawnHeart.tsx                # Imperfect self-sketching #B21F3B SVG heart control
     flower/
       FlowerFallback.tsx                # Non-WebGL SVG 1-to-4 Stargazer lily fallback
       StargazerScene.tsx                # Single WebGL context lifecycle, pointer parallax, bouquet animation
     letter/
-      AnniversaryLetterStage.tsx        # Reusable Two-Month Anniversary Letter destination stage
+      AnniversaryLetterScene.tsx        # Unified spark, firework, and progressive letter orchestrator
+      ParticleTextReveal.tsx            # Crisp Cormorant Garamond HTML text sections & GSAP fades
     storytelling/
       StoryExperience.tsx               # Explicit OpeningState orchestrator across Scenes 1–7
       StorySequence.tsx                 # Preserved chapter typewriter engine
       TypewriterText.tsx                # Layout-preserving grapheme typewriter with name retention
   config/
     animation.ts                        # Centralized timing constants
-    story.ts                            # Opening script, bouquet message, letter metadata
+    anniversaryLetter.ts                # Decoupled verbatim two-month anniversary letter content
+    story.ts                            # Opening script, bouquet message, opening metadata
   lib/
     animation/
       typewriter.ts                     # Grapheme segmentation & punctuation pacing
@@ -49,6 +51,9 @@ src/
       awakeningRenderer.ts              # Single-context WebGL pollen, demo ring, ripple & curved stream
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata
       stargazerShaders.ts               # GLSL vertex/fragment shaders for awakening, bloom & pullback
+    letter/
+      ParticleEngine.ts                 # Bounded-pool GSAP + Canvas 2D spark, firework & wave engine
+      TextTargetSampler.ts              # Offscreen canvas Cormorant Garamond glyph coordinate sampler
   types/
     story.ts                            # OpeningState & narrative configuration types
 ```
