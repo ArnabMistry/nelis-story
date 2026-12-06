@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
-import { getNextCharDelayMs } from "@/lib/animation/typewriter";
+import {
+  getNextCharDelayMs,
+  segmentGraphemes,
+} from "@/lib/animation/typewriter";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
 import type { StoryConfig } from "@/types/story";
 import { TypewriterText } from "./TypewriterText";
@@ -28,6 +31,12 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
   const [showSkip, setShowSkip] = useState(false);
 
   const currentLine = config.lines[lineIndex];
+  const graphemes = useMemo(
+    () => (currentLine ? segmentGraphemes(currentLine.text) : []),
+    [currentLine]
+  );
+  const totalGraphemes = graphemes.length;
+
   const fadeInMs = currentLine?.fadeInMs;
   const fadeMs = currentLine?.fadeMs ?? config.defaultFadeMs;
   const holdMs = currentLine?.holdMs ?? config.defaultHoldMs;
@@ -53,10 +62,10 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       const startDelayMs = currentLine.delayBeforeMs ?? config.initialDelayMs;
       const timer = window.setTimeout(() => {
         if (reducedMotion) {
-          setRevealedCount(currentLine.text.length);
+          setRevealedCount(totalGraphemes);
           setStage("holding");
         } else {
-          setRevealedCount(1);
+          setRevealedCount(0);
           setStage("typing");
         }
       }, startDelayMs);
@@ -66,13 +75,13 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     if (stage === "typing") {
       if (reducedMotion) {
         const timer = window.setTimeout(() => {
-          setRevealedCount(currentLine.text.length);
+          setRevealedCount(totalGraphemes);
           setStage("holding");
         }, 0);
         return () => window.clearTimeout(timer);
       }
 
-      if (revealedCount >= currentLine.text.length) {
+      if (revealedCount >= totalGraphemes) {
         const timer = window.setTimeout(() => {
           setStage("holding");
         }, 0);
@@ -80,14 +89,14 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       }
 
       const delay = getNextCharDelayMs(
-        currentLine.text,
+        graphemes,
         revealedCount,
         charsPerSecond
       );
       const timer = window.setTimeout(() => {
         const nextCount = revealedCount + 1;
         setRevealedCount(nextCount);
-        if (nextCount >= currentLine.text.length) {
+        if (nextCount >= totalGraphemes) {
           setStage("holding");
         }
       }, delay);
@@ -107,6 +116,9 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       const effectiveFadeMs = reducedMotion ? Math.min(fadeMs, 350) : fadeMs;
       const timer = window.setTimeout(() => {
         if (lineIndex < config.lines.length - 1) {
+          // Prepare the next sentence in its final layout while invisible
+          setLineIndex((prev) => prev + 1);
+          setRevealedCount(0);
           setStage("between");
         } else {
           setStage("complete");
@@ -117,17 +129,14 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     }
 
     if (stage === "between") {
-      const nextIndex = lineIndex + 1;
-      const nextLine = config.lines[nextIndex];
       const betweenDelayMs =
-        nextLine?.delayBeforeMs ?? config.betweenLinesDelayMs;
+        currentLine.delayBeforeMs ?? config.betweenLinesDelayMs;
       const timer = window.setTimeout(() => {
-        setLineIndex(nextIndex);
-        if (reducedMotion && nextLine) {
-          setRevealedCount(nextLine.text.length);
+        if (reducedMotion) {
+          setRevealedCount(totalGraphemes);
           setStage("holding");
         } else {
-          setRevealedCount(1);
+          setRevealedCount(0);
           setStage("typing");
         }
       }, betweenDelayMs);
@@ -137,33 +146,35 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     charsPerSecond,
     config.betweenLinesDelayMs,
     config.initialDelayMs,
-    config.lines,
+    config.lines.length,
     currentLine,
     fadeMs,
+    graphemes,
     holdMs,
     lineIndex,
     onComplete,
     reducedMotion,
     revealedCount,
     stage,
+    totalGraphemes,
   ]);
 
   const handleAdvance = useCallback(() => {
     if (!currentLine) return;
 
-    if (stage === "blackout") {
+    if (stage === "blackout" || stage === "between") {
       if (reducedMotion) {
-        setRevealedCount(currentLine.text.length);
+        setRevealedCount(totalGraphemes);
         setStage("holding");
       } else {
-        setRevealedCount(1);
+        setRevealedCount(0);
         setStage("typing");
       }
       return;
     }
 
     if (stage === "typing") {
-      setRevealedCount(currentLine.text.length);
+      setRevealedCount(totalGraphemes);
       setStage("holding");
       return;
     }
@@ -171,7 +182,7 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
     if (stage === "holding") {
       setStage("fading");
     }
-  }, [currentLine, reducedMotion, stage]);
+  }, [currentLine, reducedMotion, stage, totalGraphemes]);
 
   useEffect(() => {
     const handleWindowKeyDown = (event: KeyboardEvent) => {
@@ -210,19 +221,21 @@ export function StorySequence({ config, onComplete }: StorySequenceProps) {
       aria-label="Opening story"
       aria-live="polite"
     >
-      <div className="story-line-anchor">
-        {currentLine && stage !== "complete" && (
-          <TypewriterText
-            key={currentLine.id}
-            text={currentLine.text}
-            revealedCount={revealedCount}
-            visible={isTextVisible}
-            fadeInMs={fadeInMs}
-            fadeMs={fadeMs}
-            showCursor={stage === "typing" || stage === "holding"}
-            reducedMotion={reducedMotion}
-          />
-        )}
+      <div className="flex w-full flex-1 items-center justify-center">
+        <div className="w-full max-w-[30ch] sm:max-w-[34ch] mx-auto">
+          {currentLine && stage !== "complete" && (
+            <TypewriterText
+              key={currentLine.id}
+              text={currentLine.text}
+              revealedCount={revealedCount}
+              visible={isTextVisible}
+              fadeInMs={fadeInMs}
+              fadeMs={fadeMs}
+              isTyping={stage === "typing"}
+              reducedMotion={reducedMotion}
+            />
+          )}
+        </div>
       </div>
 
       <div

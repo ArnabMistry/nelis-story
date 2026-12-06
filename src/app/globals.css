@@ -50,37 +50,10 @@ body {
   letter-spacing: 0.015em;
 }
 
-/*
- * Fixed first-line vertical anchor:
- * Positions the first line's vertical midpoint at 50% of the viewport height
- * (top = 50% - half of one line height = 50% - 0.775em) so additional wrapped
- * lines flow downward without shifting the initial line or using translateY(-50%).
- */
-.story-line-anchor {
-  position: absolute;
-  box-sizing: border-box;
-  inset-inline: 0;
-  margin-inline: auto;
-  top: calc(50% - 0.775em);
-  width: 100%;
-  max-width: calc(30ch + 3rem);
-  padding-inline: max(1.5rem, env(safe-area-inset-left))
-    max(1.5rem, env(safe-area-inset-right));
-  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
-  font-size: clamp(1.375rem, 4.8vw, 2.5rem);
-  line-height: 1.55;
-}
-
-@media (min-width: 640px) {
-  .story-line-anchor {
-    max-width: calc(34ch + 4rem);
-  }
-}
-
 @keyframes cursorBlink {
   0%,
   45% {
-    opacity: 0.72;
+    opacity: 0.78;
   }
   55%,
   100% {
@@ -88,19 +61,35 @@ body {
   }
 }
 
-.story-cursor {
-  display: inline-block;
+.story-cursor-mark {
+  position: absolute;
+  top: 0.16em;
   width: 1px;
   height: 0.92em;
-  margin-left: 0.18em;
-  vertical-align: -0.1em;
+  pointer-events: none;
   background-color: var(--accent-petal);
+  transition: opacity 420ms ease;
+}
+
+.story-cursor-mark--active {
   animation: cursorBlink 1.1s ease-in-out infinite;
 }
 
+.story-cursor-mark--idle {
+  opacity: 0;
+}
+
+.story-cursor-before {
+  left: -0.08em;
+}
+
+.story-cursor-after {
+  right: -0.08em;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .story-cursor {
+  .story-cursor-mark {
     animation: none;
-    opacity: 0.65;
+    opacity: 0;
   }
 }

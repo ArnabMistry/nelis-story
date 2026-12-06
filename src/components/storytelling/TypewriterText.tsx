@@ -1,67 +1,96 @@
 "use client";
 
+import { useMemo } from "react";
+import { segmentGraphemes } from "@/lib/animation/typewriter";
+
 interface TypewriterTextProps {
   text: string;
   revealedCount: number;
   visible: boolean;
   fadeInMs?: number;
   fadeMs: number;
-  showCursor: boolean;
+  isTyping: boolean;
   reducedMotion: boolean;
 }
 
-interface SegmentToken {
-  text: string;
-  start: number;
-  end: number;
+interface GraphemeCell {
+  char: string;
+  index: number;
   isWhitespace: boolean;
 }
 
-function tokenizeLine(line: string, lineOffset: number): SegmentToken[] {
-  const tokens: SegmentToken[] = [];
-  const regex = /(\S+|\s+)/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(line)) !== null) {
-    const tokenText = match[0];
-    const start = lineOffset + match.index;
-    tokens.push({
-      text: tokenText,
-      start,
-      end: start + tokenText.length,
-      isWhitespace: /^\s+$/.test(tokenText),
-    });
-  }
-
-  return tokens;
-}
-
-interface ParsedLine {
+interface ParsedDisplayLine {
   key: string;
-  startOffset: number;
-  endOffset: number;
-  tokens: SegmentToken[];
+  cells: GraphemeCell[];
 }
 
-function parseTextLines(text: string): ParsedLine[] {
-  const rawLines = text.split("\n");
-  const result: ParsedLine[] = [];
-  let runningOffset = 0;
+function buildDisplayLines(text: string): {
+  lines: ParsedDisplayLine[];
+  graphemes: string[];
+  totalGraphemes: number;
+} {
+  const graphemes = segmentGraphemes(text);
+  const lines: ParsedDisplayLine[] = [];
+  let currentCells: GraphemeCell[] = [];
+  let lineIdx = 0;
 
-  for (let idx = 0; idx < rawLines.length; idx++) {
-    const line = rawLines[idx];
-    const startOffset = runningOffset;
-    const endOffset = startOffset + line.length;
-    result.push({
-      key: `${idx}-${startOffset}`,
-      startOffset,
-      endOffset,
-      tokens: tokenizeLine(line, startOffset),
-    });
-    runningOffset = endOffset + 1; // +1 for the "\n" separator
+  for (let i = 0; i < graphemes.length; i++) {
+    const ch = graphemes[i];
+    if (ch === "\n") {
+      lines.push({ key: `line-${lineIdx}`, cells: currentCells });
+      currentCells = [];
+      lineIdx++;
+    } else {
+      currentCells.push({
+        char: ch,
+        index: i,
+        isWhitespace: /^\s+$/.test(ch),
+      });
+    }
   }
 
-  return result;
+  lines.push({ key: `line-${lineIdx}`, cells: currentCells });
+
+  return { lines, graphemes, totalGraphemes: graphemes.length };
+}
+
+function findCursorAnchor(
+  lines: readonly ParsedDisplayLine[],
+  graphemes: readonly string[],
+  safeCount: number,
+  reducedMotion: boolean
+): { index: number; side: "before" | "after" } | null {
+  const totalGraphemes = graphemes.length;
+  if (reducedMotion || totalGraphemes === 0) {
+    return null;
+  }
+
+  if (safeCount === 0) {
+    const firstCell = lines.find((line) => line.cells.length > 0)?.cells[0];
+    return firstCell ? { index: firstCell.index, side: "before" } : null;
+  }
+
+  if (safeCount < totalGraphemes) {
+    const prevChar = graphemes[safeCount - 1];
+    const nextChar = graphemes[safeCount];
+    if (
+      (prevChar === "\n" || /^\s+$/.test(prevChar)) &&
+      nextChar &&
+      nextChar !== "\n"
+    ) {
+      return { index: safeCount, side: "before" };
+    }
+    if (prevChar !== "\n") {
+      return { index: safeCount - 1, side: "after" };
+    }
+  }
+
+  for (let i = safeCount - 1; i >= 0; i--) {
+    if (graphemes[i] !== "\n") {
+      return { index: i, side: "after" };
+    }
+  }
+  return null;
 }
 
 export function TypewriterText({
@@ -70,26 +99,25 @@ export function TypewriterText({
   visible,
   fadeInMs,
   fadeMs,
-  showCursor,
+  isTyping,
   reducedMotion,
 }: TypewriterTextProps) {
-  const safeCount = Math.max(0, Math.min(revealedCount, text.length));
+  const display = useMemo(() => buildDisplayLines(text), [text]);
+  const safeCount = Math.max(0, Math.min(revealedCount, display.totalGraphemes));
 
   const transitionMs = visible
     ? reducedMotion
       ? 450
-      : (fadeInMs ?? 220)
+      : (fadeInMs ?? 240)
     : reducedMotion
       ? Math.min(fadeMs, 350)
       : fadeMs;
 
-  // Support optional intentional line breaks via "\n"
-  const parsedLines = parseTextLines(text);
-
-  // Find which intentional line currently holds the cursor
-  const activeLineIndex = parsedLines.findIndex(
-    (line, idx) =>
-      safeCount <= line.endOffset || idx === parsedLines.length - 1
+  const cursorAnchor = findCursorAnchor(
+    display.lines,
+    display.graphemes,
+    safeCount,
+    reducedMotion
   );
 
   return (
@@ -101,78 +129,51 @@ export function TypewriterText({
       }}
     >
       <p className="story-typography text-[#f5ede4] text-center m-0 w-full">
-        {/* Screen-reader friendly full sentence without character-by-character chatter */}
-        <span className="sr-only">{visible ? text.replace(/\n/g, " ") : ""}</span>
+        {/* Screen-reader accessible complete sentence without character-by-character chatter */}
+        <span className="sr-only">
+          {visible ? text.replace(/\n/g, " ") : ""}
+        </span>
 
         <span aria-hidden="true">
-          {parsedLines.map((line, lineIdx) => {
-            // Do not render subsequent intentional lines before typing reaches them
-            if (lineIdx > 0 && safeCount <= line.startOffset) {
-              return null;
-            }
+          {display.lines.map((line) => (
+            <span key={line.key} className="block">
+              {line.cells.length === 0 ? "\u00A0" : null}
+              {line.cells.map((cell) => {
+                const isRevealed = cell.index < safeCount;
+                const hasCursorHere =
+                  cursorAnchor !== null && cursorAnchor.index === cell.index;
 
-            const showLineCursor =
-              showCursor && !reducedMotion && lineIdx === activeLineIndex;
-            const hasActiveWord = line.tokens.some((token) => {
-              if (token.isWhitespace || safeCount <= token.start) return false;
-              const localRevealed = Math.min(
-                token.text.length,
-                safeCount - token.start
-              );
-              return localRevealed > 0 && localRevealed < token.text.length;
-            });
-
-            return (
-              <span key={line.key} className="block">
-                {line.tokens.map((token) => {
-                  if (safeCount <= token.start) {
-                    return null;
-                  }
-
-                  const localRevealed = Math.min(
-                    token.text.length,
-                    safeCount - token.start
-                  );
-                  const typedPart = token.text.slice(0, localRevealed);
-                  const untypedPart = token.text.slice(localRevealed);
-                  const isActiveWord =
-                    !token.isWhitespace &&
-                    localRevealed > 0 &&
-                    localRevealed < token.text.length;
-
-                  if (isActiveWord) {
-                    /*
-                     * Reserve only the currently typing word's full width inside a
-                     * non-breaking span so partially typed words never jump between
-                     * lines mid-word, while keeping already-typed text centered.
-                     */
-                    return (
+                return (
+                  <span
+                    key={cell.index}
+                    className="relative"
+                    style={{
+                      visibility: isRevealed ? "visible" : "hidden",
+                    }}
+                  >
+                    {cell.char}
+                    {hasCursorHere && (
                       <span
-                        key={token.start}
-                        className="whitespace-nowrap inline"
-                      >
-                        <span>{typedPart}</span>
-                        {showLineCursor && (
-                          <span className="relative inline-block w-0 align-baseline">
-                            <span className="story-cursor absolute left-[0.06em] -top-[0.82em]" />
-                          </span>
-                        )}
-                        <span className="opacity-0">{untypedPart}</span>
-                      </span>
-                    );
-                  }
-
-                  return <span key={token.start}>{typedPart}</span>;
-                })}
-
-                {showLineCursor && !hasActiveWord && (
-                  <span className="relative inline-block w-0 align-baseline">
-                    <span className="story-cursor absolute left-[0.12em] -top-[0.82em]" />
+                        aria-hidden="true"
+                        className={`story-cursor-mark ${
+                          cursorAnchor.side === "before"
+                            ? "story-cursor-before"
+                            : "story-cursor-after"
+                        } ${
+                          isTyping
+                            ? "story-cursor-mark--active"
+                            : "story-cursor-mark--idle"
+                        }`}
+                        style={{
+                          visibility: visible ? "visible" : "hidden",
+                        }}
+                      />
+                    )}
                   </span>
-                )}
-              </span>
-            );
-          })}
+                );
+              })}
+            </span>
+          ))}
         </span>
       </p>
     </div>
