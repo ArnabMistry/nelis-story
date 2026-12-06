@@ -46,8 +46,9 @@ export const ANIMATION_TIMING = {
   preHeartPauseMs: 850,
 
   /** Scene 6 & 7 — Hand-drawn heart sketching & transition journey. */
-  heartDrawMs: 1450,
-  heartBeatMs: 900,
+  heartDrawMs: 1500,
+  heartPostDrawPauseMs: 550,
+  heartBeatCycleMs: 2800,
   heartJourneyMs: 2450,
   sceneDissolveMs: 1400,
 

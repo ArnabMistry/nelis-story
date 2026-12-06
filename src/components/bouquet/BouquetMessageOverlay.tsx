@@ -479,7 +479,7 @@ export function BouquetMessageOverlay({
       />
 
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center justify-end px-6 pb-[max(2rem,calc(env(safe-area-inset-bottom)+1.5rem))] text-center"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center justify-end px-6 pb-[max(1.5rem,calc(env(safe-area-inset-bottom)+4.2svh))] text-center"
         style={{
           opacity: dissolving ? 0 : 1,
           transition: `opacity ${
@@ -487,7 +487,7 @@ export function BouquetMessageOverlay({
           }ms cubic-bezier(0.22, 1, 0.36, 1)`,
         }}
       >
-        <div className="w-full max-w-[30ch] sm:max-w-[36ch] space-y-2.5">
+        <div className="w-full max-w-[30ch] sm:max-w-[36ch] space-y-2">
           {parsedLines.map((line, lineIdx) => (
             <p
               key={line.config.id}
@@ -521,7 +521,7 @@ export function BouquetMessageOverlay({
           ))}
         </div>
 
-        <div className="pointer-events-auto mt-4 flex items-center justify-center">
+        <div className="pointer-events-auto mt-0.5 flex items-center justify-center">
           <HandDrawnHeart
             visible={showHeart}
             activated={heartActivated}

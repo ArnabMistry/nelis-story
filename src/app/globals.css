@@ -67,7 +67,7 @@ body {
   font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
   font-size: clamp(1.03125rem, 3.8vw, 1.375rem);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.56;
   letter-spacing: 0.015em;
 }
 
@@ -143,65 +143,80 @@ body {
   right: -0.08em;
 }
 
-@keyframes heartIdlePulse {
-  0%,
+@keyframes heartDoubleBeat {
+  0% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(178, 31, 59, 0)) brightness(1);
+  }
+  9% {
+    transform: scale(1.15);
+    filter: drop-shadow(0 0 8px rgba(178, 31, 59, 0.58)) brightness(1.22);
+  }
+  18% {
+    transform: scale(0.98);
+    filter: drop-shadow(0 0 2px rgba(178, 31, 59, 0.16)) brightness(1.03);
+  }
+  27% {
+    transform: scale(1.1);
+    filter: drop-shadow(0 0 6px rgba(178, 31, 59, 0.44)) brightness(1.16);
+  }
+  38%,
   100% {
     transform: scale(1);
-    filter: drop-shadow(0 0 2px rgba(178, 31, 59, 0.15));
-  }
-  50% {
-    transform: scale(1.035);
-    filter: drop-shadow(0 0 6px rgba(178, 31, 59, 0.34));
+    filter: drop-shadow(0 0 0 rgba(178, 31, 59, 0)) brightness(1);
   }
 }
 
-@keyframes heartFirstBeat {
+@keyframes heartBeatRipple {
   0% {
-    transform: scale(1);
+    transform: scale(0.96);
+    opacity: 0;
   }
-  26% {
-    transform: scale(1.1);
+  9% {
+    transform: scale(1.04);
+    opacity: 0.28;
   }
-  50% {
-    transform: scale(0.98);
-  }
-  74% {
-    transform: scale(1.05);
-  }
+  36%,
   100% {
-    transform: scale(1);
+    transform: scale(1.48);
+    opacity: 0;
   }
 }
 
 @keyframes heartActivateBeat {
   0% {
     transform: scale(1);
-    filter: drop-shadow(0 0 4px rgba(178, 31, 59, 0.35));
+    filter: drop-shadow(0 0 4px rgba(178, 31, 59, 0.35)) brightness(1);
   }
-  35% {
-    transform: scale(1.18);
-    filter: drop-shadow(0 0 12px rgba(178, 31, 59, 0.85));
+  32% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 14px rgba(178, 31, 59, 0.88)) brightness(1.35);
   }
-  70% {
+  68% {
     transform: scale(1.02);
-    filter: drop-shadow(0 0 8px rgba(178, 31, 59, 0.65));
+    filter: drop-shadow(0 0 8px rgba(178, 31, 59, 0.65)) brightness(1.15);
   }
   100% {
     transform: scale(1);
-    filter: drop-shadow(0 0 6px rgba(178, 31, 59, 0.45));
+    filter: drop-shadow(0 0 6px rgba(178, 31, 59, 0.45)) brightness(1.08);
   }
 }
 
-.heart-first-beat {
-  animation: heartFirstBeat 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.heart-double-beat {
+  animation: heartDoubleBeat 2800ms cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+  transform-origin: center;
+  will-change: transform, filter;
 }
 
-.heart-idle-pulse {
-  animation: heartIdlePulse 4.4s ease-in-out infinite;
+.heart-beat-ripple {
+  animation: heartBeatRipple 2800ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  transform-origin: center;
+  will-change: transform, opacity;
 }
 
 .heart-activate-beat {
   animation: heartActivateBeat 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform-origin: center;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -209,8 +224,8 @@ body {
     animation: none;
     opacity: 0;
   }
-  .heart-first-beat,
-  .heart-idle-pulse,
+  .heart-double-beat,
+  .heart-beat-ripple,
   .heart-activate-beat {
     animation: none;
   }
