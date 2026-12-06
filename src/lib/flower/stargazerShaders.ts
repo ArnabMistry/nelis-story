@@ -1,14 +1,22 @@
 /**
  * GLSL shaders adapted from divyashrma18/lily (https://github.com/divyashrma18/lily/).
- * Extended with uReveal (gradual materialization) and uMotion (reduced-motion control).
+ * Extended with continuous 1-to-4 bouquet transformation, stem growth, bud-to-bloom
+ * petal unfurling, pointer parallax, and reduced-motion control.
  */
 
 export const STARGAZER_VERTEX_SHADER = `
 attribute vec3 aPos, aCol, aVec;
 attribute vec2 aSF;
+attribute vec4 aMeta; // x: partId (0..3 flowers, 10..13 stems), y: uParam, z: role, w: variation
 
 uniform mat3 uR;
-uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uReveal, uMotion;
+uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uMotion;
+uniform float uBouquetShift, uTouchPulse, uYOffset;
+uniform vec2 uPan;
+uniform vec3 uAnchorShift;
+uniform vec3 uCenter0, uCenter1, uCenter2, uCenter3;
+uniform vec3 uAxis0, uAxis1, uAxis2, uAxis3;
+uniform vec4 uFlowerReveal, uFlowerOpen, uStemGrowth;
 
 varying vec4 vC;
 
@@ -21,14 +29,86 @@ vec3 flow(vec3 p, float t) {
 }
 
 void main() {
+  float partId = aMeta.x;
+  float uParam = aMeta.y;
+  float role = aMeta.z;
   float s = aSF.x;
   float tip = aSF.y;
+
+  float reveal = 0.0;
   vec3 p = aPos;
 
-  // Gentle breathing wobble and micro-shimmer (disabled when uMotion == 0)
-  p += uMotion * 0.042 * flow(p, uT);
-  p += uMotion * 0.011 * flow(p * 3.7 + 4.0, uT * 1.9);
-  p += uMotion * 0.0032 * vec3(
+  if (role > 1.5) {
+    // Stems (partId 10..13)
+    vec4 stemMask = vec4(
+      1.0 - step(0.5, abs(partId - 10.0)),
+      1.0 - step(0.5, abs(partId - 11.0)),
+      1.0 - step(0.5, abs(partId - 12.0)),
+      1.0 - step(0.5, abs(partId - 13.0))
+    );
+    float stemProg = dot(uStemGrowth, stemMask);
+
+    // Keep Stem 0 attached to Flower 0 while Flower 0 drifts to bouquet crown
+    p -= stemMask.x * (1.0 - uBouquetShift) * uAnchorShift * uParam;
+
+    float tipMask = 1.0 - smoothstep(stemProg - 0.07, stemProg + 0.02, uParam);
+    float startMask = smoothstep(0.0, 0.05, stemProg);
+    float rootFade = smoothstep(0.0, 0.24, uParam);
+    reveal = tipMask * startMask * rootFade;
+  } else {
+    // Flowers (partId 0..3)
+    vec4 fMask = vec4(
+      1.0 - step(0.5, abs(partId - 0.0)),
+      1.0 - step(0.5, abs(partId - 1.0)),
+      1.0 - step(0.5, abs(partId - 2.0)),
+      1.0 - step(0.5, abs(partId - 3.0))
+    );
+
+    float flowerRev = dot(uFlowerReveal, fMask);
+    float flowerOpen = dot(uFlowerOpen, fMask);
+    reveal = flowerRev;
+
+    vec3 fCenter = uCenter0 * fMask.x + uCenter1 * fMask.y + uCenter2 * fMask.z + uCenter3 * fMask.w;
+    vec3 fAxis = uAxis0 * fMask.x + uAxis1 * fMask.y + uAxis2 * fMask.z + uAxis3 * fMask.w;
+
+    vec3 rel = p - fCenter;
+    vec3 rad = rel - fAxis * dot(rel, fAxis);
+
+    if (fMask.x > 0.5) {
+      // Original solitary flower: blooms slightly wider in Phase 02 & pulses subtly on touch
+      float openAmt = flowerOpen * uParam;
+      p += rad * (0.11 * openAmt + 0.04 * uTouchPulse * uParam);
+      p -= fAxis * (0.05 * openAmt);
+      p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.02 * uTouchPulse);
+
+      // Gentle inward settle during initial emergence
+      float invReveal = 1.0 - flowerRev;
+      p += normalize(p + vec3(0.0, 0.0, 0.001)) * (invReveal * 0.055);
+
+      // Smoothly lift & anchor Flower 0 into the bouquet crown
+      p += uAnchorShift * uBouquetShift;
+    } else {
+      // Companion flowers 1..3: unfold organically from compact buds
+      float bud = 1.0 - flowerOpen;
+      float budScale = 0.36 + 0.64 * smoothstep(0.0, 0.85, flowerRev);
+      vec3 unfoldedRel = rel - rad * (0.8 * bud) + fAxis * (0.24 * bud * uParam);
+      p = fCenter + unfoldedRel * budScale;
+    }
+  }
+
+  // Discard invisible geometry before rasterization so hidden flowers never occlude active ones
+  if (reveal <= 0.002) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vC = vec4(0.0);
+    return;
+  }
+
+  // Gentle organic breathing wobble & surface ripple (disabled when uMotion == 0)
+  float swayScale = role > 1.5 ? 0.55 : 1.0;
+  p += uMotion * swayScale * 0.036 * flow(p, uT);
+  p += uMotion * swayScale * 0.01 * flow(p * 3.7 + 4.0, uT * 1.9);
+  p += uMotion * 0.0028 * vec3(
     sin(uT * 2.3 + s * 90.0),
     cos(uT * 2.9 + s * 70.0),
     sin(uT * 1.7 + s * 50.0)
@@ -42,11 +122,9 @@ void main() {
   );
   p += tip * hv;
 
-  // Delicate inward settle during the reveal transition
-  float invReveal = 1.0 - uReveal;
-  p += normalize(aPos + vec3(0.0, 0.0, 0.001)) * (invReveal * 0.065);
-
   vec3 q = uR * p;
+  q.x += uPan.x;
+  q.y += uPan.y + uYOffset;
   float w = 6.0 - q.z;
 
   gl_Position = vec4(
@@ -57,8 +135,11 @@ void main() {
   );
   gl_PointSize = uPs * 6.0 / w;
 
-  float alpha = uAlpha * (1.0 - 0.45 * tip) * uReveal;
-  vC = vec4(aCol * uReveal, alpha);
+  float alpha = uAlpha * (1.0 - 0.45 * tip) * reveal;
+  // Blend points toward #050505 (0.0196) during fade-in so emergence is seamless
+  vec3 bgBase = vec3(0.0196);
+  vec3 outCol = mix(bgBase, aCol, reveal);
+  vC = vec4(outCol, alpha);
 }
 `;
 

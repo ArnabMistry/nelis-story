@@ -1,29 +1,51 @@
 /**
- * Procedural Stargazer lily geometry generator.
+ * Procedural Stargazer lily and 4-flower bouquet geometry generator.
  *
  * Adapted from the original WebGL lily implementation by divyashrma18:
  * https://github.com/divyashrma18/lily/
  * Used and modified with explicit permission from the author.
  *
- * Modifications for Neli's Story:
- * - Isolated a single central Stargazer lily (Option A composition).
- * - Removed additional flowers, wilted flower, bud, stems, and leaves.
- * - Tuned camera-facing orientation, petal proportions, and mobile density profiles.
+ * Modifications for Neli's Story ("Strangers Until October"):
+ * - Generates a solitary hero Stargazer lily (Flower 0) plus three staggered
+ *   bouquet Stargazers (Flowers 1–3) and four shared quadratic Bezier stems.
+ * - Packs per-vertex botanical metadata (partId, uParam, role, variation) so a
+ *   single WebGL context and buffer set continuously animates the 1-to-4
+ *   transformation (flower blooming, stem growth, bud unfurling, camera pullback)
+ *   without duplicate contexts or buffer re-uploads.
  */
 
 const TAU = Math.PI * 2;
 
-type Vec3 = [number, number, number];
+export type Vec3 = [number, number, number];
 
 export type StargazerDensity = "standard" | "compact";
 
-export interface StargazerBuffers {
+export interface FlowerDescriptor {
+  id: number;
+  center: Vec3;
+  axis: Vec3;
+  length: number;
+  baseAzimuth: number;
+}
+
+export interface StargazerBouquetBuffers {
   points: Float32Array;
   pointCount: number;
+  solitaryPointCount: number;
   hairs: Float32Array;
   hairCount: number;
+  solitaryHairCount: number;
   connections: Float32Array;
   connectionCount: number;
+  solitaryConnectionCount: number;
+  /** Offset applied to Flower 0 when transitioning from solitary center to bouquet crown. */
+  anchorShift: Vec3;
+  flowers: readonly [
+    FlowerDescriptor,
+    FlowerDescriptor,
+    FlowerDescriptor,
+    FlowerDescriptor,
+  ];
 }
 
 interface PetalOptions {
@@ -98,15 +120,39 @@ function createRng(seed = 20261110) {
   return { rand, rnd };
 }
 
+/**
+ * Vertex layout (15 floats = 60 bytes):
+ * aPos(3), aCol(3), aVec(3), aSF(2), aMeta(4: partId, uParam, role, variation)
+ */
 function putVertex(
   arr: number[],
   p: Vec3,
   c: Vec3,
   v: Vec3,
   seed: number,
-  flag: number
+  flag: number,
+  partId: number,
+  uParam: number,
+  role: number,
+  variation: number
 ): void {
-  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, flag);
+  arr.push(
+    p[0],
+    p[1],
+    p[2],
+    c[0],
+    c[1],
+    c[2],
+    v[0],
+    v[1],
+    v[2],
+    seed,
+    flag,
+    partId,
+    uParam,
+    role,
+    variation
+  );
 }
 
 function createFrame(center: Vec3, axis: Vec3): LocalFrame {
@@ -205,27 +251,63 @@ function createPetalSurface(o: PetalOptions) {
   return { pos, width, inner };
 }
 
-export function generateStargazerBuffers(
+export function generateStargazerBouquetBuffers(
   density: StargazerDensity = "standard"
-): StargazerBuffers {
+): StargazerBouquetBuffers {
   const { rand, rnd } = createRng(20261110);
 
   const pts: number[] = [];
   const hair: number[] = [];
   const conn: number[] = [];
-  const surfSamples: Vec3[] = [];
 
-  const innerPetalPts = density === "compact" ? 12500 : 18000;
-  const hairPerPetal = density === "compact" ? 95 : 150;
-  const stamenSteps = density === "compact" ? 440 : 620;
-  const antherSteps = density === "compact" ? 340 : 500;
-  const maxConnections = density === "compact" ? 120 : 220;
+  const anchorShift: Vec3 = [0.02, 0.56, 0.22];
+  const sharedRoot: Vec3 = [0.0, -1.72, -0.28];
+
+  // Flower 0 starts at [0, 0, 0] for solitary display and translates by anchorShift into the bouquet crown.
+  const flowers: [
+    FlowerDescriptor,
+    FlowerDescriptor,
+    FlowerDescriptor,
+    FlowerDescriptor,
+  ] = [
+    {
+      id: 0,
+      center: [0, 0, 0],
+      axis: norm([0.14, 0.06, 0.98]),
+      length: 1.16,
+      baseAzimuth: 0.52,
+    },
+    {
+      id: 1,
+      center: [-0.86, 0.26, -0.06],
+      axis: norm([-0.46, 0.2, 0.87]),
+      length: 0.96,
+      baseAzimuth: 1.05,
+    },
+    {
+      id: 2,
+      center: [0.88, 0.14, 0.06],
+      axis: norm([0.48, 0.08, 0.87]),
+      length: 0.94,
+      baseAzimuth: 2.18,
+    },
+    {
+      id: 3,
+      center: [-0.34, -0.46, 0.28],
+      axis: norm([-0.22, -0.22, 0.95]),
+      length: 0.92,
+      baseAzimuth: 3.62,
+    },
+  ];
 
   function addPetal(
+    partId: number,
     fr: LocalFrame,
     o: PetalOptions,
     nPts: number,
-    nHair: number
+    nHair: number,
+    surfSamples: Vec3[],
+    sampleMeta: Array<{ u: number; variation: number }>
   ): void {
     const S = createPetalSurface(o);
     const spots: Array<[number, number, number]> = [];
@@ -236,6 +318,7 @@ export function generateStargazerBuffers(
         rnd(0.004, 0.011) * o.L,
       ]);
     }
+    const petalVar = rand();
 
     for (let i = 0; i < nPts; i++) {
       const u = Math.pow(rand(), 0.85);
@@ -317,9 +400,10 @@ export function generateStargazerBuffers(
         Math.min(1, c[1] * sh),
         Math.min(1, c[2] * sh),
       ];
-      putVertex(pts, W, shaded, [0, 0, 0], rand(), 0);
+      putVertex(pts, W, shaded, [0, 0, 0], rand(), 0, partId, u, 0, petalVar);
       if (i % 14 === 0) {
         surfSamples.push(W);
+        sampleMeta.push({ u, variation: petalVar });
       }
     }
 
@@ -345,8 +429,8 @@ export function generateStargazerBuffers(
       const base: Vec3 = [0.88, 0.48, 0.62];
       const tip: Vec3 = [0.98, 0.82, 0.88];
       const seed = rand();
-      putVertex(hair, W, base, V, seed, 0);
-      putVertex(hair, W, tip, V, seed, 1);
+      putVertex(hair, W, base, V, seed, 0, partId, u, 0, petalVar);
+      putVertex(hair, W, tip, V, seed, 1, partId, u, 0, petalVar);
     }
   }
 
@@ -367,7 +451,13 @@ export function generateStargazerBuffers(
     };
   }
 
-  function addStamens(fr: LocalFrame, L: number): void {
+  function addStamens(
+    partId: number,
+    fr: LocalFrame,
+    L: number,
+    stamenSteps: number,
+    antherSteps: number
+  ): void {
     const base = rnd(0, TAU);
     for (let i = 0; i < 7; i++) {
       const pist = i === 6;
@@ -402,6 +492,10 @@ export function generateStargazerBuffers(
           ],
           [0, 0, 0],
           rand(),
+          0,
+          partId,
+          t * 0.75,
+          1,
           0
         );
       }
@@ -436,73 +530,217 @@ export function generateStargazerBuffers(
         const c = pist
           ? mix3([0.48, 0.62, 0.24], [0.68, 0.8, 0.4], rand())
           : mix3([0.52, 0.16, 0.04], [0.88, 0.44, 0.12], rand());
-        putVertex(pts, fr.pt(p), c, [0, 0, 0], rand(), 0);
+        putVertex(pts, fr.pt(p), c, [0, 0, 0], rand(), 0, partId, 0.78, 1, 0);
       }
     }
   }
 
-  // Single central Stargazer lily facing gently toward the viewer
-  const flowerCenter: Vec3 = [0, -0.02, 0];
-  const flowerAxis: Vec3 = [0.16, 0.07, 0.98];
-  const L = 1.26;
-  const fr = createFrame(flowerCenter, flowerAxis);
-  const baseAzimuth = 0.52;
+  function addFlowerConnections(
+    partId: number,
+    surfSamples: Vec3[],
+    sampleMeta: Array<{ u: number; variation: number }>,
+    maxConnections: number
+  ): void {
+    const bins = new Map<number, number[]>();
+    const bh = 0.022;
+    surfSamples.forEach((p, i) => {
+      const k = Math.floor(p[1] / bh);
+      let bucket = bins.get(k);
+      if (!bucket) {
+        bucket = [];
+        bins.set(k, bucket);
+      }
+      bucket.push(i);
+    });
 
-  for (let k = 0; k < 2; k++) {
-    for (let i = 0; i < 3; i++) {
-      const az =
-        baseAzimuth + (i * TAU) / 3 + (k ? TAU / 6 : 0) + rnd(-0.08, 0.08);
-      addPetal(
-        fr,
-        petalOpts(L, az, k === 1),
-        k ? innerPetalPts : Math.floor(innerPetalPts * 0.8),
-        hairPerPetal
+    let made = 0;
+    let guard = 0;
+    while (
+      made < maxConnections &&
+      guard++ < 36000 &&
+      surfSamples.length > 0
+    ) {
+      const idxA = (rand() * surfSamples.length) | 0;
+      const a = surfSamples[idxA];
+      const row = bins.get(Math.floor(a[1] / bh) + ((rand() * 3) | 0) - 1);
+      if (!row || row.length === 0) continue;
+      const idxB = row[(rand() * row.length) | 0];
+      const b = surfSamples[idxB];
+      const dx = Math.abs(a[0] - b[0]);
+      if (dx < 0.16 || dx > 0.64) continue;
+
+      const z = Math.min(a[2], b[2]) - rnd(0.12, 0.3);
+      const g = rnd(0.22, 0.5);
+      const col: Vec3 = [g * 0.82, g * 0.45, g * 0.58];
+      const metaA = sampleMeta[idxA];
+      const metaB = sampleMeta[idxB];
+      putVertex(
+        conn,
+        [a[0], a[1], z],
+        col,
+        [0, 0, 0],
+        rand(),
+        0,
+        partId,
+        metaA.u,
+        0,
+        metaA.variation
       );
+      putVertex(
+        conn,
+        [b[0], b[1], z],
+        col,
+        [0, 0, 0],
+        rand(),
+        0,
+        partId,
+        metaB.u,
+        0,
+        metaB.variation
+      );
+      made++;
     }
   }
-  addStamens(fr, L);
 
-  // Subtle gossamer connective lines across petals (scaled for single flower)
-  const bins = new Map<number, number[]>();
-  const bh = 0.022;
-  surfSamples.forEach((p, i) => {
-    const k = Math.floor(p[1] / bh);
-    let bucket = bins.get(k);
-    if (!bucket) {
-      bucket = [];
-      bins.set(k, bucket);
+  function addStem(
+    stemPartId: number,
+    flowerCenter: Vec3,
+    flowerAxis: Vec3,
+    root: Vec3,
+    rad: number,
+    stemPoints: number
+  ): void {
+    const ax = norm(flowerAxis);
+    const ctrl: Vec3 = [
+      flowerCenter[0] - ax[0] * 0.65,
+      flowerCenter[1] - ax[1] * 0.65 - 0.35,
+      flowerCenter[2] - ax[2] * 0.65 - 0.12,
+    ];
+
+    for (let i = 0; i < stemPoints; i++) {
+      // uParam: 0 at shared lower root -> 1 at flower receptacle
+      const uParam = rand();
+      const t = 1 - uParam; // Bezier runs from flowerCenter (t=0) to root (t=1)
+      const m = 1 - t;
+      const th = rnd(0, TAU);
+      const c: Vec3 = [
+        m * m * flowerCenter[0] + 2 * m * t * ctrl[0] + t * t * root[0],
+        m * m * flowerCenter[1] + 2 * m * t * ctrl[1] + t * t * root[1],
+        m * m * flowerCenter[2] + 2 * m * t * ctrl[2] + t * t * root[2],
+      ];
+      const n: Vec3 = [Math.cos(th), 0, Math.sin(th)];
+      const p: Vec3 = [c[0] + n[0] * rad, c[1], c[2] + n[2] * rad];
+      const sh =
+        (0.26 +
+          0.74 *
+            Math.max(0, n[0] * LIGHT[0] + Math.abs(n[2]) * LIGHT[2])) *
+        rnd(0.82, 1.12);
+      const col: Vec3 = [0.22 * sh, 0.44 * sh, 0.15 * sh];
+      putVertex(pts, p, col, [0, 0, 0], rand(), 0, stemPartId, uParam, 2, 0);
     }
-    bucket.push(i);
-  });
+  }
 
-  let made = 0;
-  let guard = 0;
-  while (
-    made < maxConnections &&
-    guard++ < 80000 &&
-    surfSamples.length > 0
-  ) {
-    const a = surfSamples[(rand() * surfSamples.length) | 0];
-    const row = bins.get(Math.floor(a[1] / bh) + ((rand() * 3) | 0) - 1);
-    if (!row || row.length === 0) continue;
-    const b = surfSamples[row[(rand() * row.length) | 0]];
-    const dx = Math.abs(a[0] - b[0]);
-    if (dx < 0.18 || dx > 0.68) continue;
+  function buildFlowerHead(
+    desc: FlowerDescriptor,
+    innerPts: number,
+    hairPerPetal: number,
+    stamenSteps: number,
+    antherSteps: number,
+    maxConn: number
+  ): void {
+    const fr = createFrame(desc.center, desc.axis);
+    const surfSamples: Vec3[] = [];
+    const sampleMeta: Array<{ u: number; variation: number }> = [];
 
-    const z = Math.min(a[2], b[2]) - rnd(0.14, 0.34);
-    const g = rnd(0.22, 0.52);
-    const col: Vec3 = [g * 0.82, g * 0.45, g * 0.58];
-    putVertex(conn, [a[0], a[1], z], col, [0, 0, 0], rand(), 0);
-    putVertex(conn, [b[0], b[1], z], col, [0, 0, 0], rand(), 0);
-    made++;
+    for (let k = 0; k < 2; k++) {
+      for (let i = 0; i < 3; i++) {
+        const az =
+          desc.baseAzimuth +
+          (i * TAU) / 3 +
+          (k ? TAU / 6 : 0) +
+          rnd(-0.08, 0.08);
+        addPetal(
+          desc.id,
+          fr,
+          petalOpts(desc.length, az, k === 1),
+          k ? innerPts : Math.floor(innerPts * 0.8),
+          hairPerPetal,
+          surfSamples,
+          sampleMeta
+        );
+      }
+    }
+    addStamens(desc.id, fr, desc.length, stamenSteps, antherSteps);
+    addFlowerConnections(desc.id, surfSamples, sampleMeta, maxConn);
+  }
+
+  // 1. Build Flower 0 first so solitary rendering draws strictly its contiguous buffer slice
+  const heroInnerPts = density === "compact" ? 10500 : 14500;
+  const heroHair = density === "compact" ? 90 : 140;
+  const heroStamen = density === "compact" ? 400 : 560;
+  const heroAnther = density === "compact" ? 300 : 440;
+  const heroConn = density === "compact" ? 110 : 200;
+
+  buildFlowerHead(
+    flowers[0],
+    heroInnerPts,
+    heroHair,
+    heroStamen,
+    heroAnther,
+    heroConn
+  );
+
+  const solitaryPointCount = pts.length / 15;
+  const solitaryHairCount = hair.length / 15;
+  const solitaryConnectionCount = conn.length / 15;
+
+  // 2. Build Flowers 1..3 and Stems 0..3 into the remainder of the shared buffers
+  const companionInnerPts = density === "compact" ? 6400 : 9200;
+  const companionHair = density === "compact" ? 60 : 95;
+  const companionStamen = density === "compact" ? 280 : 380;
+  const companionAnther = density === "compact" ? 210 : 300;
+  const companionConn = density === "compact" ? 70 : 120;
+  const stemPoints = density === "compact" ? 1400 : 2100;
+
+  // Stem 0 targets Flower 0's bouquet position (offset smoothly back to [0,0,0] while uBouquetShift < 1)
+  const flower0BouquetCenter: Vec3 = [
+    flowers[0].center[0] + anchorShift[0],
+    flowers[0].center[1] + anchorShift[1],
+    flowers[0].center[2] + anchorShift[2],
+  ];
+  addStem(
+    10,
+    flower0BouquetCenter,
+    flowers[0].axis,
+    sharedRoot,
+    0.032,
+    stemPoints
+  );
+
+  for (let idx = 1; idx <= 3; idx++) {
+    const f = flowers[idx];
+    addStem(10 + idx, f.center, f.axis, sharedRoot, 0.029, stemPoints);
+    buildFlowerHead(
+      f,
+      companionInnerPts,
+      companionHair,
+      companionStamen,
+      companionAnther,
+      companionConn
+    );
   }
 
   return {
     points: new Float32Array(pts),
-    pointCount: pts.length / 11,
+    pointCount: pts.length / 15,
+    solitaryPointCount,
     hairs: new Float32Array(hair),
-    hairCount: hair.length / 11,
+    hairCount: hair.length / 15,
+    solitaryHairCount,
     connections: new Float32Array(conn),
-    connectionCount: conn.length / 11,
+    connectionCount: conn.length / 15,
+    solitaryConnectionCount,
+    anchorShift,
+    flowers,
   };
 }

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
 import {
-  generateStargazerBuffers,
+  generateStargazerBouquetBuffers,
   type StargazerDensity,
 } from "@/lib/flower/stargazerGeometry";
 import {
@@ -14,11 +14,36 @@ import {
 import { FlowerFallback } from "./FlowerFallback";
 
 interface StargazerSceneProps {
-  /** When true, the flower smoothly materializes from 0 to 1. */
+  /** Reveals the initial solitary Stargazer lily from darkness. */
   active: boolean;
+  /** Triggers the continuous 1-to-4 procedural bouquet transformation once. */
+  bouquetTriggered: boolean;
+  /** Fired once the solitary flower materializes and is ready for interaction. */
+  onInteractiveReady?: () => void;
+  /** Fired once all four Stargazers and stems finish blooming. */
+  onBouquetComplete?: () => void;
 }
 
-const STRIDE_BYTES = 44; // 11 floats * 4 bytes
+const STRIDE_BYTES = 60; // 15 floats * 4 bytes
+
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+function windowRange(t: number, start: number, end: number): number {
+  if (end <= start) return t >= end ? 1 : 0;
+  return clamp01((t - start) / (end - start));
+}
+
+function easeOutCubic(x: number): number {
+  const t = clamp01(x);
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function easeInOutCubic(x: number): number {
+  const t = clamp01(x);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 
 function compileShader(
   gl: WebGLRenderingContext,
@@ -53,25 +78,64 @@ function createBuffer(
   return { buffer, count };
 }
 
-function easeOutCubic(x: number): number {
-  const t = x < 0 ? 0 : x > 1 ? 1 : x;
-  return 1 - Math.pow(1 - t, 3);
-}
-
-export function StargazerScene({ active }: StargazerSceneProps) {
+export function StargazerScene({
+  active,
+  bouquetTriggered,
+  onInteractiveReady,
+  onBouquetComplete,
+}: StargazerSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
+  const bouquetTriggeredRef = useRef(bouquetTriggered);
+  const onInteractiveReadyRef = useRef(onInteractiveReady);
+  const onBouquetCompleteRef = useRef(onBouquetComplete);
   const reducedMotion = usePrefersReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
 
+  const scheduleRedrawRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     activeRef.current = active;
+    scheduleRedrawRef.current?.();
   }, [active]);
 
   useEffect(() => {
+    bouquetTriggeredRef.current = bouquetTriggered;
+    scheduleRedrawRef.current?.();
+  }, [bouquetTriggered]);
+
+  useEffect(() => {
+    onInteractiveReadyRef.current = onInteractiveReady;
+  }, [onInteractiveReady]);
+
+  useEffect(() => {
+    onBouquetCompleteRef.current = onBouquetComplete;
+  }, [onBouquetComplete]);
+
+  useEffect(() => {
     reducedMotionRef.current = reducedMotion;
+    scheduleRedrawRef.current?.();
   }, [reducedMotion]);
+
+  // Trigger fallback lifecycle callbacks cleanly if WebGL is unavailable
+  useEffect(() => {
+    if (!webglFailed || !active) return;
+    const readyTimer = window.setTimeout(
+      () => onInteractiveReadyRef.current?.(),
+      reducedMotion ? 350 : ANIMATION_TIMING.flowerRevealMs
+    );
+    return () => window.clearTimeout(readyTimer);
+  }, [active, reducedMotion, webglFailed]);
+
+  useEffect(() => {
+    if (!webglFailed || !bouquetTriggered) return;
+    const completeTimer = window.setTimeout(
+      () => onBouquetCompleteRef.current?.(),
+      reducedMotion ? 400 : 3200
+    );
+    return () => window.clearTimeout(completeTimer);
+  }, [bouquetTriggered, reducedMotion, webglFailed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -119,6 +183,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      scheduleRedrawRef.current = null;
       if (ptsBuf) context.deleteBuffer(ptsBuf.buffer);
       if (hairBuf) context.deleteBuffer(hairBuf.buffer);
       if (connBuf) context.deleteBuffer(connBuf.buffer);
@@ -160,6 +225,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         aCol: context.getAttribLocation(program, "aCol"),
         aVec: context.getAttribLocation(program, "aVec"),
         aSF: context.getAttribLocation(program, "aSF"),
+        aMeta: context.getAttribLocation(program, "aMeta"),
       };
 
       const uniforms = {
@@ -171,8 +237,23 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         uAlpha: context.getUniformLocation(program, "uAlpha"),
         uBias: context.getUniformLocation(program, "uBias"),
         uHair: context.getUniformLocation(program, "uHair"),
-        uReveal: context.getUniformLocation(program, "uReveal"),
         uMotion: context.getUniformLocation(program, "uMotion"),
+        uBouquetShift: context.getUniformLocation(program, "uBouquetShift"),
+        uTouchPulse: context.getUniformLocation(program, "uTouchPulse"),
+        uYOffset: context.getUniformLocation(program, "uYOffset"),
+        uPan: context.getUniformLocation(program, "uPan"),
+        uAnchorShift: context.getUniformLocation(program, "uAnchorShift"),
+        uCenter0: context.getUniformLocation(program, "uCenter0"),
+        uCenter1: context.getUniformLocation(program, "uCenter1"),
+        uCenter2: context.getUniformLocation(program, "uCenter2"),
+        uCenter3: context.getUniformLocation(program, "uCenter3"),
+        uAxis0: context.getUniformLocation(program, "uAxis0"),
+        uAxis1: context.getUniformLocation(program, "uAxis1"),
+        uAxis2: context.getUniformLocation(program, "uAxis2"),
+        uAxis3: context.getUniformLocation(program, "uAxis3"),
+        uFlowerReveal: context.getUniformLocation(program, "uFlowerReveal"),
+        uFlowerOpen: context.getUniformLocation(program, "uFlowerOpen"),
+        uStemGrowth: context.getUniformLocation(program, "uStemGrowth"),
       };
 
       const isCompactDevice =
@@ -183,7 +264,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         ? "compact"
         : "standard";
 
-      const geometry = generateStargazerBuffers(density);
+      const geometry = generateStargazerBouquetBuffers(density);
       ptsBuf = createBuffer(context, geometry.points, geometry.pointCount);
       hairBuf = createBuffer(context, geometry.hairs, geometry.hairCount);
       connBuf = createBuffer(
@@ -191,6 +272,17 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         geometry.connections,
         geometry.connectionCount
       );
+
+      // Upload static flower descriptors once
+      context.uniform3fv(uniforms.uAnchorShift, geometry.anchorShift);
+      context.uniform3fv(uniforms.uCenter0, geometry.flowers[0].center);
+      context.uniform3fv(uniforms.uCenter1, geometry.flowers[1].center);
+      context.uniform3fv(uniforms.uCenter2, geometry.flowers[2].center);
+      context.uniform3fv(uniforms.uCenter3, geometry.flowers[3].center);
+      context.uniform3fv(uniforms.uAxis0, geometry.flowers[0].axis);
+      context.uniform3fv(uniforms.uAxis1, geometry.flowers[1].axis);
+      context.uniform3fv(uniforms.uAxis2, geometry.flowers[2].axis);
+      context.uniform3fv(uniforms.uAxis3, geometry.flowers[3].axis);
 
       const bindAttributes = (buffer: WebGLBuffer) => {
         context.bindBuffer(context.ARRAY_BUFFER, buffer);
@@ -230,13 +322,24 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           STRIDE_BYTES,
           36
         );
+        context.enableVertexAttribArray(attribs.aMeta);
+        context.vertexAttribPointer(
+          attribs.aMeta,
+          4,
+          context.FLOAT,
+          false,
+          STRIDE_BYTES,
+          44
+        );
       };
 
       let width = 1;
       let height = 1;
-
       let t = 0;
       let revealProgress = 0;
+      let transformProgress = 0;
+      let reportedInteractive = false;
+      let reportedBouquet = false;
       let lastNow = performance.now();
 
       const scheduleDraw = () => {
@@ -245,6 +348,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           rafId = window.requestAnimationFrame(renderFrame);
         }
       };
+      scheduleRedrawRef.current = scheduleDraw;
 
       const handleResize = () => {
         if (disposed) return;
@@ -264,8 +368,8 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           : null;
       resizeObserver?.observe(targetCanvas);
 
-      const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
-      const handlePointerMove = (e: PointerEvent) => {
+      const pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false };
+      const updatePointerFromEvent = (e: PointerEvent) => {
         if (reducedMotionRef.current) return;
         const rect = targetCanvas.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
@@ -273,8 +377,26 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
         pointer.tx = Math.max(-1, Math.min(1, nx));
         pointer.ty = Math.max(-1, Math.min(1, ny));
+        pointer.active = true;
       };
-      window.addEventListener("pointermove", handlePointerMove, {
+
+      const handlePointerLeave = () => {
+        pointer.active = false;
+      };
+
+      window.addEventListener("pointermove", updatePointerFromEvent, {
+        passive: true,
+      });
+      window.addEventListener("pointerdown", updatePointerFromEvent, {
+        passive: true,
+      });
+      window.addEventListener("pointerup", handlePointerLeave, {
+        passive: true,
+      });
+      window.addEventListener("pointercancel", handlePointerLeave, {
+        passive: true,
+      });
+      document.addEventListener("pointerleave", handlePointerLeave, {
         passive: true,
       });
 
@@ -311,22 +433,84 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           }
         }
 
-        const revealEase = easeOutCubic(revealProgress);
+        if (revealProgress >= 1 && !reportedInteractive) {
+          reportedInteractive = true;
+          onInteractiveReadyRef.current?.();
+        }
+
+        if (bouquetTriggeredRef.current) {
+          if (isReduced) {
+            transformProgress = 1;
+          } else {
+            transformProgress = Math.min(
+              1,
+              transformProgress +
+                (dt * 1000) / ANIMATION_TIMING.bouquetTransformMs
+            );
+          }
+        }
+
+        if (transformProgress >= 1 && !reportedBouquet) {
+          reportedBouquet = true;
+          onBouquetCompleteRef.current?.();
+        }
+
+        const reveal0 = easeOutCubic(revealProgress);
+        const tp = transformProgress;
+
+        // Phase 01: Touch reaction & gentle sway damping
+        const touchPulse =
+          tp > 0 && tp < 0.22
+            ? Math.sin(clamp01(tp / 0.22) * Math.PI)
+            : 0;
+        const touchSwayCalm =
+          tp > 0 && tp < 0.28
+            ? 1 - 0.55 * Math.sin(clamp01(tp / 0.28) * Math.PI)
+            : 1;
+
+        // Phase 02: Original flower opens & glides gently into crown position
+        const open0 = easeOutCubic(windowRange(tp, 0.06, 0.44));
+        const bouquetShift = easeInOutCubic(windowRange(tp, 0.08, 0.78));
+
+        // Phase 03: Stems develop upward (central stem first, then companions)
+        const stem0 = easeOutCubic(windowRange(tp, 0.12, 0.42));
+        const stem1 = easeOutCubic(windowRange(tp, 0.22, 0.54));
+        const stem2 = easeOutCubic(windowRange(tp, 0.32, 0.64));
+        const stem3 = easeOutCubic(windowRange(tp, 0.42, 0.74));
+
+        // Phase 04: Three companion Stargazers emerge & bloom in staggered sequence
+        const rev1 = easeOutCubic(windowRange(tp, 0.36, 0.62));
+        const open1 = easeInOutCubic(windowRange(tp, 0.42, 0.76));
+
+        const rev2 = easeOutCubic(windowRange(tp, 0.48, 0.74));
+        const open2 = easeInOutCubic(windowRange(tp, 0.54, 0.88));
+
+        const rev3 = easeOutCubic(windowRange(tp, 0.60, 0.86));
+        const open3 = easeInOutCubic(windowRange(tp, 0.66, 1.0));
 
         if (!isReduced) {
-          t += dt;
-          pointer.x += (pointer.tx - pointer.x) * 0.05;
-          pointer.y += (pointer.ty - pointer.y) * 0.05;
+          t += dt * touchSwayCalm;
+          if (!pointer.active) {
+            const decay = Math.pow(0.96, dt * 60);
+            pointer.tx *= decay;
+            pointer.ty *= decay;
+          }
+          pointer.x += (pointer.tx - pointer.x) * 0.055;
+          pointer.y += (pointer.ty - pointer.y) * 0.055;
         } else {
           pointer.x = 0;
           pointer.y = 0;
         }
 
         const motion = isReduced ? 0 : 1;
+        const rotScale = 1 - 0.25 * bouquetShift;
         const ay =
-          motion * (Math.sin(t * 0.23) * 0.09 + pointer.x * 0.24);
+          motion *
+          (Math.sin(t * 0.23) * 0.08 * rotScale + pointer.x * 0.18 * rotScale);
         const ax =
-          motion * (Math.sin(t * 0.17 + 1) * 0.04 + pointer.y * 0.14);
+          motion *
+          (Math.sin(t * 0.17 + 1) * 0.035 * rotScale +
+            pointer.y * 0.11 * rotScale);
 
         const cy = Math.cos(ay);
         const sy = Math.sin(ay);
@@ -345,17 +529,27 @@ export function StargazerScene({ active }: StargazerSceneProps) {
         ]);
 
         const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
-        // Tuned projection so a single flower commands mobile portrait & desktop viewports without clipping
-        const focal = Math.min(6 / 1.72, (6 * asp) / 1.52);
+
+        // Smooth camera pull-back from solitary flower framing to full 4-flower bouquet framing
+        const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
+        const focalBouquet = Math.min(6 / 2.28, (6 * asp) / 2.15);
+        const focal =
+          focalSingle + (focalBouquet - focalSingle) * bouquetShift;
+
+        // Slight upward lift in bouquet state so the bottom title sits cleanly beneath stems
+        const targetLift = asp > 1 ? 0.26 : 0.18;
+        const yOffset = targetLift * bouquetShift;
+
         const basePtSize = Math.max(
-          1.75,
+          1.7,
           (Math.min(targetCanvas.height, targetCanvas.width * 1.15) / 900) *
-            2.55
+            (2.5 - 0.28 * bouquetShift)
         );
         const ptSize = isCompactDevice ? basePtSize * 1.12 : basePtSize;
 
         context.depthMask(true);
-        context.clearColor(0, 0, 0, 1);
+        // #050505 = (5/255, 5/255, 5/255)
+        context.clearColor(0.0196, 0.0196, 0.0196, 1);
         context.clear(context.COLOR_BUFFER_BIT | context.DEPTH_BUFFER_BIT);
         context.enable(context.DEPTH_TEST);
         context.depthFunc(context.LEQUAL);
@@ -369,16 +563,38 @@ export function StargazerScene({ active }: StargazerSceneProps) {
           uniforms.uHair,
           isReduced ? 0.78 : 0.78 + 0.22 * Math.sin(t * 0.55)
         );
-        context.uniform1f(uniforms.uReveal, revealEase);
         context.uniform1f(uniforms.uMotion, motion);
+        context.uniform1f(uniforms.uBouquetShift, bouquetShift);
+        context.uniform1f(uniforms.uTouchPulse, touchPulse);
+        context.uniform1f(uniforms.uYOffset, yOffset);
+        context.uniform2f(
+          uniforms.uPan,
+          motion * pointer.x * 0.045,
+          motion * -pointer.y * 0.035
+        );
 
-        if (revealEase > 0.002 && ptsBuf && connBuf && hairBuf) {
+        context.uniform4f(uniforms.uFlowerReveal, reveal0, rev1, rev2, rev3);
+        context.uniform4f(uniforms.uFlowerOpen, open0, open1, open2, open3);
+        context.uniform4f(uniforms.uStemGrowth, stem0, stem1, stem2, stem3);
+
+        if (reveal0 > 0.002 && ptsBuf && connBuf && hairBuf) {
+          const isBouquetVisible = tp > 0.001;
+          const ptsDrawCount = isBouquetVisible
+            ? ptsBuf.count
+            : geometry.solitaryPointCount;
+          const connDrawCount = isBouquetVisible
+            ? connBuf.count
+            : geometry.solitaryConnectionCount;
+          const hairDrawCount = isBouquetVisible
+            ? hairBuf.count
+            : geometry.solitaryHairCount;
+
           context.disable(context.BLEND);
           context.depthMask(true);
           context.uniform1f(uniforms.uAlpha, 1.0);
           context.uniform1f(uniforms.uBias, 0.0);
           bindAttributes(ptsBuf.buffer);
-          context.drawArrays(context.POINTS, 0, ptsBuf.count);
+          context.drawArrays(context.POINTS, 0, ptsDrawCount);
 
           context.enable(context.BLEND);
           context.blendFunc(context.SRC_ALPHA, context.ONE_MINUS_SRC_ALPHA);
@@ -386,16 +602,22 @@ export function StargazerScene({ active }: StargazerSceneProps) {
 
           context.uniform1f(uniforms.uAlpha, 0.09);
           bindAttributes(connBuf.buffer);
-          context.drawArrays(context.LINES, 0, connBuf.count);
+          context.drawArrays(context.LINES, 0, connDrawCount);
 
           context.uniform1f(uniforms.uAlpha, 0.36);
           context.uniform1f(uniforms.uBias, 0.004);
           bindAttributes(hairBuf.buffer);
-          context.drawArrays(context.LINES, 0, hairBuf.count);
+          context.drawArrays(context.LINES, 0, hairDrawCount);
         }
 
-        // In reduced-motion mode once fully revealed, stop scheduling redundant frames
-        if (isReduced && activeRef.current && revealProgress >= 1) {
+        // In reduced-motion mode, stop scheduling frames once the current target state settles
+        const settledReduced =
+          isReduced &&
+          activeRef.current &&
+          revealProgress >= 1 &&
+          (!bouquetTriggeredRef.current || transformProgress >= 1);
+
+        if (settledReduced) {
           rafId = 0;
           return;
         }
@@ -418,7 +640,11 @@ export function StargazerScene({ active }: StargazerSceneProps) {
       return () => {
         disposed = true;
         window.removeEventListener("resize", handleResize);
-        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointermove", updatePointerFromEvent);
+        window.removeEventListener("pointerdown", updatePointerFromEvent);
+        window.removeEventListener("pointerup", handlePointerLeave);
+        window.removeEventListener("pointercancel", handlePointerLeave);
+        document.removeEventListener("pointerleave", handlePointerLeave);
         document.removeEventListener("visibilitychange", handleVisibilityChange);
         targetCanvas.removeEventListener("webglcontextlost", handleContextLost);
         resizeObserver?.disconnect();
@@ -439,6 +665,7 @@ export function StargazerScene({ active }: StargazerSceneProps) {
       <div className="flex h-full w-full items-center justify-center">
         <FlowerFallback
           visible={active}
+          bouquetTriggered={bouquetTriggered}
           revealMs={ANIMATION_TIMING.flowerRevealMs}
         />
       </div>
@@ -448,8 +675,12 @@ export function StargazerScene({ active }: StargazerSceneProps) {
   return (
     <canvas
       ref={canvasRef}
-      className="block h-full w-full touch-none"
-      aria-label="Procedural 3D Stargazer lily"
+      className="block h-full w-full touch-manipulation"
+      aria-label={
+        bouquetTriggered
+          ? "Procedural 3D bouquet of four pink Stargazer lilies"
+          : "Procedural 3D pink Stargazer lily"
+      }
       role="img"
     />
   );
