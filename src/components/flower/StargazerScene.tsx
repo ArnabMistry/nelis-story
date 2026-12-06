@@ -1129,12 +1129,22 @@ export function StargazerScene({
   }, [pointerInputRef]);
 
   if (webglFailed) {
+    const isFallbackLetterBg = sceneMode === "letter-background";
     return (
-      <div className="flex h-full w-full items-center justify-center">
+      <div
+        className="flex h-full w-full items-center justify-center transition-opacity duration-700"
+        style={{ opacity: isFallbackLetterBg ? 0.16 : 1 }}
+      >
         <FlowerFallback
           visible={active}
-          targetMode={targetMode}
-          interactionState={targetMode === "bouquet" ? "bouquet" : "single"}
+          targetMode={isFallbackLetterBg ? "single" : targetMode}
+          interactionState={
+            isFallbackLetterBg
+              ? "single"
+              : targetMode === "bouquet"
+                ? "bouquet"
+                : "single"
+          }
           revealMs={ANIMATION_TIMING.flowerRevealMs}
         />
       </div>

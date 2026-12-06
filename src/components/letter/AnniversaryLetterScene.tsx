@@ -450,14 +450,18 @@ export function AnniversaryLetterScene({
                 ref={speedUpBtnRef}
                 type="button"
                 onClick={handleSpeedUp}
-                disabled={isMaxHeads}
                 aria-disabled={isMaxHeads}
+                tabIndex={isMaxHeads ? -1 : 0}
                 className={`pointer-events-auto min-h-[36px] px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] transition-opacity duration-500 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60 ${
                   isMaxHeads
                     ? "cursor-default text-[#A994A5]/30"
                     : "cursor-pointer text-[#A994A5]/80 hover:text-[#F5EDE4] active:text-[#F4DCCB]"
                 }`}
-                aria-label="Add eight more handwriting light streams"
+                aria-label={
+                  isMaxHeads
+                    ? "Maximum handwriting streams active"
+                    : "Add eight more handwriting light streams"
+                }
               >
                 SPEED UP
               </button>
