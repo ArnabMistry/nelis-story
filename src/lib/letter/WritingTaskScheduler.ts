@@ -13,146 +13,116 @@ export interface WritingTask {
 }
 
 /**
- * Coordinates assignment of ordered handwriting tasks across the 8 persistent writing heads
- * in reading order (left-to-right, top-to-bottom) without two heads overlapping the same character.
+ * Reading-ordered non-overlapping handwriting task queue.
+ * Dynamically feeds any number of active heads (8 -> 16 -> 24 -> 32) without two heads
+ * colliding on the same glyph or breaking left-to-right, top-to-bottom stroke order.
  */
 export class WritingTaskScheduler {
-  private readonly headCount: number;
-
-  constructor(headCount = 8) {
-    this.headCount = Math.max(1, headCount);
-  }
-
   /**
-   * Splits a compiled section into reading-ordered batches so body paragraphs advance smoothly
-   * line-by-line (never jumping straight to bottom lines prematurely), and partitions each batch
-   * cleanly across up to 8 non-overlapping spatial bands.
+   * Decomposes a compiled section into small contiguous 1-to-3 glyph chunks ordered strictly
+   * in reading order (left-to-right, top-to-bottom). Individual glyphs keep all their strokes
+   * together inside one chunk so stroke order (stem before crossbar/dot) is strictly preserved.
    */
-  public buildSectionBatches(
+  public buildReadingQueue(
     compiled: CompiledSectionStrokes,
     targetDurationSec: number,
-    isTitleOrHero: boolean
-  ): WritingTask[][] {
+    isTitleOrHero: boolean,
+    initialHeadCount = 8
+  ): WritingTask[] {
     const units = compiled.units;
     if (units.length === 0) return [];
 
-    // Group units into reading batches (~22-30 glyphs for multi-line paragraphs so the 8 pens
-    // sweep down paragraphs in cohesive visual waves rather than scattering top-to-bottom all at once)
-    const maxUnitsPerBatch = isTitleOrHero ? units.length : 28;
-    const rawBatches: CharacterStrokeUnit[][] = [];
+    // Keep chunk granularity small (1-2 chars on hero lines, 2-3 chars on body paragraphs)
+    // so adding 8 -> 16 -> 24 -> 32 heads immediately multiplies parallel writing throughput.
+    const chunkSize = isTitleOrHero
+      ? units.length <= 14
+        ? 1
+        : 2
+      : units.length <= 40
+        ? 2
+        : 3;
 
-    for (let i = 0; i < units.length; i += maxUnitsPerBatch) {
-      rawBatches.push(units.slice(i, i + maxUnitsPerBatch));
-    }
-
-    const totalUnits = units.length;
-    const batches: WritingTask[][] = [];
-
-    for (let bIdx = 0; bIdx < rawBatches.length; bIdx++) {
-      const batchUnits = rawBatches[bIdx];
-      const activeHeadCount = Math.min(this.headCount, batchUnits.length);
-
-      const batchTotalLen = batchUnits.reduce(
+    const totalStrokeLen = Math.max(
+      1,
+      units.reduce(
         (acc, u) => acc + u.strokes.reduce((sAcc, s) => sAcc + s.length, 0),
         0
-      );
-      const batchShareRatio = batchUnits.length / Math.max(1, totalUnits);
-      const batchDurationSec = Math.max(
-        isTitleOrHero ? 0.85 : 0.42,
-        targetDurationSec * batchShareRatio
-      );
+      )
+    );
 
-      // Partition batchUnits contiguously into `activeHeadCount` slices along reading order
-      const tasks: WritingTask[] = [];
-      let cursor = 0;
-      const baseChunkSize = Math.floor(batchUnits.length / activeHeadCount);
-      const remainder = batchUnits.length % activeHeadCount;
+    // Calibrate natural handwriting pen velocity for the baseline 8-head team;
+    // summoning 16/24/32 heads accelerates section completion naturally via concurrency!
+    const effectiveBaselineConcurrency = Math.min(
+      Math.max(4, initialHeadCount),
+      Math.max(1, Math.ceil(units.length / chunkSize))
+    );
+    const baselineSpeedPxPerSec = Math.max(
+      isTitleOrHero ? 75 : 135,
+      Math.min(
+        isTitleOrHero ? 210 : 310,
+        totalStrokeLen /
+          (Math.max(0.45, targetDurationSec) * effectiveBaselineConcurrency * 0.72)
+      )
+    );
 
-      for (let h = 0; h < activeHeadCount; h++) {
-        const count = baseChunkSize + (h < remainder ? 1 : 0);
-        if (count <= 0) continue;
+    const queue: WritingTask[] = [];
+    for (let i = 0; i < units.length; i += chunkSize) {
+      const slice = units.slice(i, i + chunkSize);
+      const firstUnit = slice[0];
+      const firstPt = firstUnit.strokes[0]?.points[0] ?? {
+        x: firstUnit.centerX,
+        y: firstUnit.centerY,
+      };
 
-        const slice = batchUnits.slice(cursor, cursor + count);
-        cursor += count;
+      const isInitialWave = queue.length < initialHeadCount;
+      const staggerDelay =
+        isTitleOrHero && isInitialWave ? queue.length * 0.038 : 0;
 
-        const firstUnit = slice[0];
-        const firstPt = firstUnit.strokes[0]?.points[0] ?? {
-          x: firstUnit.centerX,
-          y: firstUnit.centerY,
-        };
-
-        const sliceLen = slice.reduce(
-          (acc, u) => acc + u.strokes.reduce((sAcc, s) => sAcc + s.length, 0),
-          0
-        );
-        const pauseTotalSec =
-          slice.reduce((acc, u) => acc + u.pauseAfterMs, 0) / 1000;
-
-        // Reserve subtle left-to-right stagger so the opening wave reads naturally left to right
-        const staggerStep = isTitleOrHero ? 0.045 : 0.02;
-        const startDelaySec = h * staggerStep;
-        const availableDrawSec = Math.max(
-          0.22,
-          batchDurationSec - startDelaySec - pauseTotalSec * 0.65
-        );
-
-        // Fallback proportional speed ensures all 8 slices finish within harmonious cadence
-        const avgSliceLen = Math.max(18, batchTotalLen / activeHeadCount);
-        const naturalLen = Math.max(18, sliceLen);
-        const speedPxPerSec = Math.max(
-          38,
-          Math.min(520, Math.max(naturalLen, avgSliceLen * 0.72) / availableDrawSec)
-        );
-
-        tasks.push({
-          sectionId: compiled.sectionId,
-          units: slice,
-          startAnchorX: firstPt.x,
-          startAnchorY: firstPt.y,
-          startDelaySec,
-          targetSpeedPxPerSec: speedPxPerSec,
-        });
-      }
-
-      if (tasks.length > 0) {
-        batches.push(tasks);
-      }
+      queue.push({
+        sectionId: compiled.sectionId,
+        units: slice,
+        startAnchorX: firstPt.x,
+        startAnchorY: firstPt.y,
+        startDelaySec: staggerDelay,
+        targetSpeedPxPerSec: baselineSpeedPxPerSec,
+      });
     }
 
-    return batches;
+    return queue;
   }
 
   /**
-   * Matches 8 live firework ray tips `(x, y)` to up to `tasks.length` starting glyph anchors
-   * while minimizing total crossing / travel distance (simple non-crossing angular + greedy match).
+   * Computes non-crossing horizontal-band assignment from `heads` onto `tasks`
+   * so leftmost tips glide cleanly onto leftmost strokes without chaotic intersecting paths.
    */
-  public matchRaysToTasks(
-    rayTips: ReadonlyArray<{ x: number; y: number }>,
+  public matchHeadsToTasks(
+    heads: ReadonlyArray<{ index: number; x: number; y: number }>,
     tasks: ReadonlyArray<WritingTask>,
     scrollY: number
-  ): number[] {
-    // Returns mapping: rayIndex -> taskIndex (-1 if ray rests / follows behind as companion trail)
-    const assignment = new Array<number>(rayTips.length).fill(-1);
-    if (tasks.length === 0 || rayTips.length === 0) return assignment;
+  ): Array<{ headIndex: number; task: WritingTask }> {
+    const count = Math.min(heads.length, tasks.length);
+    if (count === 0) return [];
 
-    // Sort ray indices horizontally left-to-right, and task indices left-to-right
-    // so leftmost rays flow naturally to leftmost strokes with minimal path crossing!
-    const rayOrder = rayTips
-      .map((pt, idx) => ({ idx, score: pt.x + pt.y * 0.15 }))
-      .sort((a, b) => a.score - b.score);
+    const sortedHeads = [...heads]
+      .sort((a, b) => a.x + a.y * 0.14 - (b.x + b.y * 0.14))
+      .slice(0, count);
 
-    const taskOrder = tasks
-      .map((t, idx) => ({
-        idx,
-        score: t.startAnchorX + (t.startAnchorY - scrollY) * 0.15,
-      }))
-      .sort((a, b) => a.score - b.score);
+    const sortedTasks = [...tasks]
+      .slice(0, count)
+      .sort(
+        (a, b) =>
+          a.startAnchorX +
+          (a.startAnchorY - scrollY) * 0.14 -
+          (b.startAnchorX + (b.startAnchorY - scrollY) * 0.14)
+      );
 
-    const assignCount = Math.min(rayOrder.length, taskOrder.length);
-    for (let k = 0; k < assignCount; k++) {
-      assignment[rayOrder[k].idx] = taskOrder[k].idx;
+    const pairs: Array<{ headIndex: number; task: WritingTask }> = [];
+    for (let i = 0; i < count; i++) {
+      pairs.push({
+        headIndex: sortedHeads[i].index,
+        task: sortedTasks[i],
+      });
     }
-
-    return assignment;
+    return pairs;
   }
 }

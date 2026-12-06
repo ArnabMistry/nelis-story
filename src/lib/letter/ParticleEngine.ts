@@ -109,7 +109,7 @@ export class ParticleEngine {
   private destroyed = false;
 
   private raySystem = new FireworkRaySystem();
-  private scheduler = new WritingTaskScheduler(FIREWORK_RAY_COUNT);
+  private scheduler = new WritingTaskScheduler();
   private heads: WritingHead[];
   private trailers: TrailingParticle[];
   private trailerCursor = 0;
@@ -118,10 +118,11 @@ export class ParticleEngine {
   /** Only active / freshly-settled section strokes live here; dissolved sections are pruned. */
   private inkSections = new Map<string, SectionInkOverlay>();
 
-  private activeBatchRun: {
+  private activeSectionRun: {
     sectionId: string;
-    batches: WritingTask[][];
-    batchIndex: number;
+    queue: WritingTask[];
+    cursor: number;
+    isTitleOrHero: boolean;
     holdSec: number;
     holdingAfterWrite: boolean;
     holdElapsed: number;
@@ -262,7 +263,10 @@ export class ParticleEngine {
         origin.y,
         Math.cos(angle) * speed,
         Math.sin(angle) * speed,
-        tone
+        tone,
+        () => {
+          this.dispatchPendingToAvailableHeads(0.2);
+        }
       );
       this.heads.push(head);
     }
@@ -336,7 +340,7 @@ export class ParticleEngine {
   }
 
   /**
-   * Transitions the 8 writing heads seamlessly onto the ordered strokes of a letter section.
+   * Transitions active writing heads cleanly onto the ordered reading queue of a letter section.
    */
   public writeSectionWithEightHeads(request: SectionWriteRequest): void {
     if (this.destroyed || this.reducedMotion) {
@@ -350,13 +354,14 @@ export class ParticleEngine {
 
     const { compiled, targetDurationMs, holdBeforeSettleMs, isTitleOrHero } =
       request;
-    const batches = this.scheduler.buildSectionBatches(
+    const queue = this.scheduler.buildReadingQueue(
       compiled,
       targetDurationMs / 1000,
-      isTitleOrHero
+      isTitleOrHero,
+      ANIMATION_TIMING.initialWritingHeads
     );
 
-    if (batches.length === 0) {
+    if (queue.length === 0) {
       request.onWritingComplete();
       return;
     }
@@ -369,17 +374,18 @@ export class ParticleEngine {
       fadingOut: false,
     });
 
-    this.activeBatchRun = {
+    this.activeSectionRun = {
       sectionId: compiled.sectionId,
-      batches,
-      batchIndex: 0,
+      queue,
+      cursor: 0,
+      isTitleOrHero,
       holdSec: holdBeforeSettleMs / 1000,
       holdingAfterWrite: false,
       holdElapsed: 0,
       onWritingComplete: request.onWritingComplete,
     };
 
-    this.assignBatchToHeads(batches[0], isTitleOrHero ? 0.38 : 0.16);
+    this.dispatchPendingToAvailableHeads(isTitleOrHero ? 0.36 : 0.16);
     this.ensureLoop();
   }
 
@@ -395,11 +401,11 @@ export class ParticleEngine {
   }
 
   /**
-   * Immediately parks all 8 heads and dissolves temporary ink strokes & trails (used on Skip reveal).
+   * Immediately parks all heads and dissolves temporary ink strokes & trails (used on Skip reveal).
    */
   public skipAllWriting(): void {
     this.raySystem.stop();
-    this.activeBatchRun = null;
+    this.activeSectionRun = null;
     for (let i = 0; i < this.heads.length; i++) {
       this.heads[i].parkQuietly();
     }
@@ -408,28 +414,41 @@ export class ParticleEngine {
     });
   }
 
-  private assignBatchToHeads(
-    tasks: WritingTask[],
-    glideDurationSec: number
-  ): void {
-    const assignment = this.scheduler.matchRaysToTasks(
-      this.heads.map((h) => ({ x: h.x, y: h.y })),
-      tasks,
+  private dispatchPendingToAvailableHeads(glideDurationSec: number): void {
+    const run = this.activeSectionRun;
+    if (!run || run.holdingAfterWrite || run.cursor >= run.queue.length) {
+      return;
+    }
+
+    const availableHeads: Array<{ index: number; x: number; y: number }> = [];
+    for (let i = 0; i < this.heads.length; i++) {
+      const h = this.heads[i];
+      if (h.isAvailable()) {
+        availableHeads.push({ index: i, x: h.x, y: h.y });
+      }
+    }
+
+    if (availableHeads.length === 0) return;
+
+    const remaining = run.queue.length - run.cursor;
+    const claimCount = Math.min(availableHeads.length, remaining);
+    const claimedTasks = run.queue.slice(run.cursor, run.cursor + claimCount);
+    run.cursor += claimCount;
+
+    const pairs = this.scheduler.matchHeadsToTasks(
+      availableHeads,
+      claimedTasks,
       this.scrollY
     );
 
-    for (let i = 0; i < this.heads.length; i++) {
-      const taskIdx = assignment[i];
-      if (taskIdx >= 0 && tasks[taskIdx]) {
-        this.heads[i].assignTask(
-          tasks[taskIdx],
-          glideDurationSec,
-          this.scrollY,
-          this.createCommit
-        );
-      } else {
-        this.heads[i].parkQuietly();
-      }
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      this.heads[pair.headIndex].assignTask(
+        pair.task,
+        glideDurationSec,
+        this.scrollY,
+        this.createCommit
+      );
     }
   }
 
@@ -464,23 +483,27 @@ export class ParticleEngine {
       }
     }
 
-    // 3. Advance batch writing queue within the current section
-    if (this.activeBatchRun) {
-      if (this.activeBatchRun.holdingAfterWrite) {
-        this.activeBatchRun.holdElapsed += dt;
-        if (this.activeBatchRun.holdElapsed >= this.activeBatchRun.holdSec) {
-          const done = this.activeBatchRun.onWritingComplete;
-          this.activeBatchRun = null;
+    // 3. Dynamically feed idle & newly joined writing heads from the reading queue
+    if (this.activeSectionRun) {
+      if (this.activeSectionRun.holdingAfterWrite) {
+        this.activeSectionRun.holdElapsed += dt;
+        if (this.activeSectionRun.holdElapsed >= this.activeSectionRun.holdSec) {
+          const done = this.activeSectionRun.onWritingComplete;
+          this.activeSectionRun = null;
           done();
         }
-      } else if (allHeadsIdleForBatch) {
-        const nextIdx = this.activeBatchRun.batchIndex + 1;
-        if (nextIdx < this.activeBatchRun.batches.length) {
-          this.activeBatchRun.batchIndex = nextIdx;
-          this.assignBatchToHeads(this.activeBatchRun.batches[nextIdx], 0.14);
-        } else {
-          this.activeBatchRun.holdingAfterWrite = true;
-          this.activeBatchRun.holdElapsed = 0;
+      } else {
+        if (this.activeSectionRun.cursor < this.activeSectionRun.queue.length) {
+          this.dispatchPendingToAvailableHeads(0.11);
+        }
+        const stillInFlight = this.heads.some((h) => !h.isDone());
+        if (
+          this.activeSectionRun.cursor >= this.activeSectionRun.queue.length &&
+          !stillInFlight &&
+          allHeadsIdleForBatch
+        ) {
+          this.activeSectionRun.holdingAfterWrite = true;
+          this.activeSectionRun.holdElapsed = 0;
         }
       }
     }
@@ -560,7 +583,7 @@ export class ParticleEngine {
       headsRunning ||
       inkActive ||
       trailersActive ||
-      this.activeBatchRun !== null
+      this.activeSectionRun !== null
     ) {
       this.rafId = window.requestAnimationFrame(this.tick);
     } else {
@@ -779,7 +802,7 @@ export class ParticleEngine {
   public destroy(): void {
     this.destroyed = true;
     this.raySystem.stop();
-    this.activeBatchRun = null;
+    this.activeSectionRun = null;
     this.inkSections.clear();
     if (this.rafId) {
       window.cancelAnimationFrame(this.rafId);
