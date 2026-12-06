@@ -64,6 +64,7 @@ export function StoryExperience() {
     useState<FlowerInteractionState>("single");
   const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
   const [heartOrigin, setHeartOrigin] = useState<ScreenOrigin | null>(null);
+  const letterBloomRef = useRef(0);
 
   const pointerInputRef = useRef<AwakeningPointerInput>({
     isHolding: false,
@@ -473,6 +474,7 @@ export function StoryExperience() {
     setFlowerInteractionState("single");
     setBouquetMessageActive(false);
     setHeartOrigin(null);
+    letterBloomRef.current = 0;
     setRevealedCount(0);
     setBeatPhase("dark");
     setRunKey((prev) => prev + 1);
@@ -496,7 +498,8 @@ export function StoryExperience() {
     beatPhase === "dissolving";
 
   const isLetterActive = state === "firework" || state === "anniversary-letter";
-  const shouldMountFlower = !isTextPhase && !isLetterActive;
+  const shouldMountFlower = !isTextPhase;
+  const shouldMountInteractiveFlowerUI = !isTextPhase && !isLetterActive;
   const isDissolvingToLetter = state === "heart-journey";
 
   const canInteractWithFlower =
@@ -584,53 +587,86 @@ export function StoryExperience() {
         </section>
       )}
 
-      {/* Scenes 2–6 — Lazy-loaded WebGL Stargazer, awakening, bouquet, light-written message, and heart */}
+      {/* Persistent single WebGL Stargazer pipeline across flower, dissolve, and letter-background */}
       {shouldMountFlower && (
-        <section
-          key={`flower-${runKey}`}
-          className="relative h-story w-full overflow-hidden bg-[#08080C]"
-          aria-label="Midnight Stargazer garden"
+        <div
+          key={`stargazer-stage-${runKey}`}
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#08080C]"
         >
-          <div className="sr-only" aria-live="polite">
-            {statusAnnouncement}
-          </div>
-
-          {/* Flower stage & spotlight (fades smoothly to midnight as spark ascends) */}
           <div
             className="absolute inset-0"
             style={{
-              opacity: isDissolvingToLetter ? 0 : 1,
+              opacity: isDissolvingToLetter
+                ? 0
+                : isLetterActive
+                  ? 1
+                  : 1,
               transition: `opacity ${
                 reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
               }ms cubic-bezier(0.22, 1, 0.36, 1)`,
             }}
           >
-            <div className="absolute inset-0">
-              <StargazerScene
-                active={shouldMountFlower}
-                targetMode={flowerTargetMode}
-                awaitingAwakening={awaitingAwakening}
-                pointerInputRef={pointerInputRef}
-                onInitialReady={handleFlowerInitialReady}
-                onAwakeningTriggered={handleAwakeningTriggered}
-                onChargingChange={handleChargingChange}
-                onInteractionStateChange={handleInteractionStateChange}
-              />
-            </div>
-
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 mix-blend-screen"
-              style={{
-                opacity: glowVisible ? 1 : 0,
-                transition: `opacity ${
-                  reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
-                }ms cubic-bezier(0.22, 1, 0.36, 1)`,
-                background: isBouquetGlow
-                  ? "radial-gradient(circle at 50% 38%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(8, 8, 12, 0) 74%)"
-                  : "radial-gradient(circle at 50% 50%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(8, 8, 12, 0) 68%)",
-              }}
+            <StargazerScene
+              active={shouldMountFlower}
+              targetMode={flowerTargetMode}
+              awaitingAwakening={awaitingAwakening}
+              pointerInputRef={pointerInputRef}
+              sceneMode={
+                isLetterActive
+                  ? "letter-background"
+                  : isDissolvingToLetter
+                    ? "dissolving"
+                    : "interactive"
+              }
+              letterBloomRef={letterBloomRef}
+              onInitialReady={handleFlowerInitialReady}
+              onAwakeningTriggered={handleAwakeningTriggered}
+              onChargingChange={handleChargingChange}
+              onInteractionStateChange={handleInteractionStateChange}
             />
+
+            {/* Spotlight reserved strictly for interactive flower/bouquet phases (never behind letter) */}
+            {!isLetterActive && !isDissolvingToLetter && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 mix-blend-screen"
+                style={{
+                  opacity: glowVisible ? 1 : 0,
+                  transition: `opacity ${
+                    reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
+                  }ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                  background: isBouquetGlow
+                    ? "radial-gradient(circle at 50% 38%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(8, 8, 12, 0) 74%)"
+                    : "radial-gradient(circle at 50% 50%, rgba(216, 138, 155, 0.14) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(8, 8, 12, 0) 68%)",
+                }}
+              />
+            )}
+
+            {/* Subtle dark contrast veil over flower background during letter reading */}
+            {isLetterActive && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "radial-gradient(ellipse at 50% 48%, rgba(8, 8, 12, 0.56) 0%, rgba(8, 8, 12, 0.38) 65%, rgba(8, 8, 12, 0.24) 100%)",
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Scenes 2–6 — Awakening interaction surface, invitation, light-written message & heart */}
+      {shouldMountInteractiveFlowerUI && (
+        <section
+          key={`flower-${runKey}`}
+          className="relative h-story w-full overflow-hidden"
+          aria-label="Midnight Stargazer garden"
+        >
+          <div className="sr-only" aria-live="polite">
+            {statusAnnouncement}
           </div>
 
           {/* Awakening touch-and-hold & post-awakening flower interaction surface */}

@@ -22,6 +22,11 @@ export interface AwakeningPointerInput {
   keyboardTriggerCount: number;
 }
 
+export type StargazerSceneMode =
+  | "interactive"
+  | "dissolving"
+  | "letter-background";
+
 interface StargazerSceneProps {
   /** Reveals the initial solitary Stargazer lily from darkness. */
   active: boolean;
@@ -31,6 +36,10 @@ interface StargazerSceneProps {
   awaitingAwakening: boolean;
   /** Shared pointer state ref (updated at 60Hz without React re-renders). */
   pointerInputRef: MutableRefObject<AwakeningPointerInput>;
+  /** Controls ownership handoff between interactive bouquet and dim letter background. */
+  sceneMode?: StargazerSceneMode;
+  /** Normalized scroll-driven bloom target (0..1) read smoothly when in letter-background mode. */
+  letterBloomRef?: MutableRefObject<number>;
   /** Fired once when the initial solitary Stargazer has fully materialized. */
   onInitialReady?: () => void;
   /** Fired when the one-time invitation demonstration finishes. */
@@ -102,6 +111,8 @@ export function StargazerScene({
   targetMode,
   awaitingAwakening,
   pointerInputRef,
+  sceneMode = "interactive",
+  letterBloomRef,
   onInitialReady,
   onInvitationComplete,
   onAwakeningTriggered,
@@ -112,6 +123,8 @@ export function StargazerScene({
   const activeRef = useRef(active);
   const targetModeRef = useRef(targetMode);
   const awaitingAwakeningRef = useRef(awaitingAwakening);
+  const sceneModeRef = useRef<StargazerSceneMode>(sceneMode);
+  const letterBloomPropRef = useRef(letterBloomRef);
   const touchImpulseRef = useRef(0);
 
   const onInitialReadyRef = useRef(onInitialReady);
@@ -142,6 +155,15 @@ export function StargazerScene({
   useEffect(() => {
     awaitingAwakeningRef.current = awaitingAwakening;
   }, [awaitingAwakening]);
+
+  useEffect(() => {
+    sceneModeRef.current = sceneMode;
+    scheduleRedrawRef.current?.();
+  }, [sceneMode]);
+
+  useEffect(() => {
+    letterBloomPropRef.current = letterBloomRef;
+  }, [letterBloomRef]);
 
   useEffect(() => {
     onInitialReadyRef.current = onInitialReady;
@@ -458,6 +480,8 @@ export function StargazerScene({
       let transformProgress = 0;
       let reportedInitialReady = false;
       let lastReportedInteraction: FlowerInteractionState = "single";
+      let letterTransitionBlend = 0;
+      let smoothedLetterBloom = 0;
 
       // Awakening choreography state
       let timeSinceReady = 0;
@@ -563,6 +587,22 @@ export function StargazerScene({
         lastNow = now;
 
         const isReduced = reducedMotionRef.current;
+        const currentSceneMode = sceneModeRef.current;
+        const isLetterBg = currentSceneMode === "letter-background";
+
+        if (isLetterBg) {
+          letterTransitionBlend = isReduced
+            ? 1
+            : Math.min(1, letterTransitionBlend + dt * 1.4);
+          const targetBloom = clamp01(letterBloomPropRef.current?.current ?? 0);
+          smoothedLetterBloom = isReduced
+            ? targetBloom
+            : smoothedLetterBloom +
+              (targetBloom - smoothedLetterBloom) * Math.min(1, dt * 6.5);
+        } else {
+          letterTransitionBlend = 0;
+          smoothedLetterBloom = 0;
+        }
 
         if (activeRef.current) {
           if (isReduced) {
@@ -575,15 +615,20 @@ export function StargazerScene({
           }
         }
 
-        if (revealProgress >= 1 && !reportedInitialReady) {
+        if (!isLetterBg && revealProgress >= 1 && !reportedInitialReady) {
           reportedInitialReady = true;
           onInitialReadyRef.current?.();
         }
 
         const input = pointerInputRef.current;
 
-        // 1. One-time invitation demonstration
-        if (reportedInitialReady && awaitingAwakeningRef.current && !isReduced) {
+        // 1. One-time invitation demonstration (interactive single-flower phase only)
+        if (
+          !isLetterBg &&
+          reportedInitialReady &&
+          awaitingAwakeningRef.current &&
+          !isReduced
+        ) {
           timeSinceReady += dt * 1000;
           if (!demoStarted && timeSinceReady >= ANIMATION_TIMING.invitationDelayMs) {
             demoStarted = true;
@@ -698,10 +743,22 @@ export function StargazerScene({
           }
         }
 
-        // 4. Reversible bouquet state progress
-        const desiredTarget = targetModeRef.current === "bouquet" ? 1 : 0;
+        if (isLetterBg) {
+          awakenIntensity = 0;
+          awakenWave = 0;
+        }
 
-        if (isReduced) {
+        // 4. Reversible bouquet state progress (resets to solitary flower in letter-background mode)
+        const desiredTarget = isLetterBg
+          ? 0
+          : targetModeRef.current === "bouquet"
+            ? 1
+            : 0;
+
+        if (isLetterBg) {
+          transformProgress = 0;
+          touchImpulseRef.current = 0;
+        } else if (isReduced) {
           transformProgress = desiredTarget;
           touchImpulseRef.current = 0;
         } else {
@@ -857,7 +914,7 @@ export function StargazerScene({
         context.uniform4f(uniforms.uStemGrowth, stem0, stem1, stem2, stem3);
 
         if (reveal0 > 0.002 && ptsBuf && connBuf && hairBuf) {
-          const isBouquetVisible = tp > 0.001;
+          const isBouquetVisible = !isLetterBg && tp > 0.001;
           const ptsDrawCount = isBouquetVisible
             ? ptsBuf.count
             : geometry.solitaryPointCount;
@@ -870,7 +927,7 @@ export function StargazerScene({
 
           context.disable(context.BLEND);
           context.depthMask(true);
-          context.uniform1f(uniforms.uAlpha, 1.0);
+          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.25 * letterTransitionBlend : 1.0);
           context.uniform1f(uniforms.uBias, 0.0);
           bindAttributes(ptsBuf.buffer);
           context.drawArrays(context.POINTS, 0, ptsDrawCount);
@@ -879,11 +936,11 @@ export function StargazerScene({
           context.blendFunc(context.SRC_ALPHA, context.ONE_MINUS_SRC_ALPHA);
           context.depthMask(false);
 
-          context.uniform1f(uniforms.uAlpha, 0.09);
+          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.04 * letterTransitionBlend : 0.09);
           bindAttributes(connBuf.buffer);
           context.drawArrays(context.LINES, 0, connDrawCount);
 
-          context.uniform1f(uniforms.uAlpha, 0.36);
+          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.14 * letterTransitionBlend : 0.36);
           context.uniform1f(uniforms.uBias, 0.004);
           bindAttributes(hairBuf.buffer);
           context.drawArrays(context.LINES, 0, hairDrawCount);
@@ -917,26 +974,28 @@ export function StargazerScene({
           demoFill = easeInOutCubic(windowRange(dp, 0.44, 0.8));
         }
 
-        // Render pollen, invitation demo, touch ripple/glow, and curved energy stream in same WebGL context
-        awakeningRenderer?.render({
-          aspect: asp,
-          dpr,
-          time: t,
-          pollenVisibility: reveal0 * (1 - 0.8 * bouquetShift),
-          touchNdc: [touchNdcX, touchNdcY],
-          touchAlpha,
-          holdProgress,
-          rippleTime,
-          streamActive: streamFade,
-          streamHead,
-          streamTail,
-          flowerTargetNdc: [flowerCenterNdcX, flowerCenterNdcY],
-          demoPosNdc: [demoPosX, demoPosY],
-          demoParticleAlpha,
-          demoRingAlpha,
-          demoFill,
-          reducedMotion: isReduced,
-        });
+        // Render pollen, invitation demo, touch ripple/glow only outside letter background
+        if (!isLetterBg) {
+          awakeningRenderer?.render({
+            aspect: asp,
+            dpr,
+            time: t,
+            pollenVisibility: reveal0 * (1 - 0.8 * bouquetShift),
+            touchNdc: [touchNdcX, touchNdcY],
+            touchAlpha,
+            holdProgress,
+            rippleTime,
+            streamActive: streamFade,
+            streamHead,
+            streamTail,
+            flowerTargetNdc: [flowerCenterNdcX, flowerCenterNdcY],
+            demoPosNdc: [demoPosX, demoPosY],
+            demoParticleAlpha,
+            demoRingAlpha,
+            demoFill,
+            reducedMotion: isReduced,
+          });
+        }
 
         const settledReduced =
           isReduced &&
@@ -944,7 +1003,13 @@ export function StargazerScene({
           revealProgress >= 1 &&
           !input.isHolding &&
           !energyTransferLocked &&
-          transformProgress === desiredTarget;
+          transformProgress === desiredTarget &&
+          (!isLetterBg ||
+            (letterTransitionBlend >= 1 &&
+              Math.abs(
+                smoothedLetterBloom -
+                  clamp01(letterBloomPropRef.current?.current ?? 0)
+              ) < 0.001));
 
         if (settledReduced) {
           rafId = 0;
