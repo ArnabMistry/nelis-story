@@ -1,8 +1,11 @@
 "use client";
 
+import type { FlowerInteractionState } from "@/types/story";
+
 interface FlowerFallbackProps {
   visible: boolean;
-  bouquetTriggered: boolean;
+  targetMode: "single" | "bouquet";
+  interactionState: FlowerInteractionState;
   revealMs: number;
 }
 
@@ -82,16 +85,26 @@ function LilyHeadSvg({ idPrefix }: { idPrefix: string }) {
 }
 
 /**
- * Graceful non-WebGL botanical Stargazer lily and 4-flower bouquet fallback.
+ * Graceful non-WebGL botanical Stargazer lily and reversible 4-flower bouquet fallback.
  */
 export function FlowerFallback({
   visible,
-  bouquetTriggered,
+  targetMode,
+  interactionState,
   revealMs,
 }: FlowerFallbackProps) {
+  const showBouquet =
+    targetMode === "bouquet" ||
+    interactionState === "bouquet" ||
+    interactionState === "expanding";
+
   return (
     <div
-      className="relative flex items-center justify-center w-[min(86vw,400px)] h-[min(86vw,400px)]"
+      className={`relative flex items-center justify-center transition-[width,height] duration-[1600ms] ease-out ${
+        showBouquet
+          ? "w-[min(92vw,450px)] h-[min(92vw,450px)] -translate-y-6"
+          : "w-[min(78vw,340px)] h-[min(78vw,340px)]"
+      }`}
       style={{
         opacity: visible ? 1 : 0,
         transform: visible ? "scale(1)" : "scale(0.96)",
@@ -99,7 +112,7 @@ export function FlowerFallback({
       }}
       role="img"
       aria-label={
-        bouquetTriggered
+        showBouquet
           ? "A bouquet of four pink Stargazer lilies against a dark background"
           : "A single pink Stargazer lily resting against a dark background"
       }
@@ -112,8 +125,10 @@ export function FlowerFallback({
         {/* Stems emerging smoothly in bouquet state */}
         <g
           style={{
-            opacity: bouquetTriggered ? 0.92 : 0,
-            transition: "opacity 1400ms ease 300ms",
+            opacity: showBouquet ? 0.92 : 0,
+            transition: showBouquet
+              ? "opacity 1400ms ease 300ms"
+              : "opacity 1100ms ease 200ms",
           }}
         >
           <path
@@ -142,15 +157,16 @@ export function FlowerFallback({
           />
         </g>
 
-        {/* Companion flowers (staggered) */}
+        {/* Companion flowers (staggered expand & reverse collapse) */}
         <g
           style={{
-            opacity: bouquetTriggered ? 1 : 0,
-            transform: bouquetTriggered
-              ? "translate(-86px, -22px) scale(0.74)"
+            opacity: showBouquet ? 1 : 0,
+            transform: showBouquet
+              ? "translate(-86px, -22px) scale(0.76)"
               : "translate(-86px, -22px) scale(0.25)",
-            transition:
-              "opacity 1200ms ease 900ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 900ms",
+            transition: showBouquet
+              ? "opacity 1200ms ease 900ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 900ms"
+              : "opacity 900ms ease 300ms, transform 1100ms cubic-bezier(0.22, 1, 0.36, 1) 300ms",
           }}
         >
           <LilyHeadSvg idPrefix="fb-1" />
@@ -158,12 +174,13 @@ export function FlowerFallback({
 
         <g
           style={{
-            opacity: bouquetTriggered ? 1 : 0,
-            transform: bouquetTriggered
-              ? "translate(90px, -10px) scale(0.72)"
+            opacity: showBouquet ? 1 : 0,
+            transform: showBouquet
+              ? "translate(90px, -10px) scale(0.74)"
               : "translate(90px, -10px) scale(0.25)",
-            transition:
-              "opacity 1200ms ease 1300ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 1300ms",
+            transition: showBouquet
+              ? "opacity 1200ms ease 1300ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 1300ms"
+              : "opacity 900ms ease 150ms, transform 1100ms cubic-bezier(0.22, 1, 0.36, 1) 150ms",
           }}
         >
           <LilyHeadSvg idPrefix="fb-2" />
@@ -171,12 +188,13 @@ export function FlowerFallback({
 
         <g
           style={{
-            opacity: bouquetTriggered ? 1 : 0,
-            transform: bouquetTriggered
-              ? "translate(-34px, 46px) scale(0.7)"
+            opacity: showBouquet ? 1 : 0,
+            transform: showBouquet
+              ? "translate(-34px, 46px) scale(0.72)"
               : "translate(-34px, 46px) scale(0.25)",
-            transition:
-              "opacity 1200ms ease 1700ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 1700ms",
+            transition: showBouquet
+              ? "opacity 1200ms ease 1700ms, transform 1400ms cubic-bezier(0.22, 1, 0.36, 1) 1700ms"
+              : "opacity 900ms ease 0ms, transform 1100ms cubic-bezier(0.22, 1, 0.36, 1) 0ms",
           }}
         >
           <LilyHeadSvg idPrefix="fb-3" />
@@ -185,8 +203,8 @@ export function FlowerFallback({
         {/* Hero anchor flower */}
         <g
           style={{
-            transform: bouquetTriggered
-              ? "translate(4px, -52px) scale(0.86)"
+            transform: showBouquet
+              ? "translate(4px, -52px) scale(0.88)"
               : "translate(0px, 0px) scale(1.06)",
             transition: "transform 1600ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}

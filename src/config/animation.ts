@@ -23,6 +23,8 @@ export const ANIMATION_TIMING = {
   flowerRevealMs: 2200,
   /** Continuous procedural transformation from 1 Stargazer to a 4-flower bouquet. */
   bouquetTransformMs: 4200,
+  /** Smooth reverse transformation from 4-flower bouquet back to 1 Stargazer. */
+  bouquetCollapseMs: 3200,
   /** Brief settling pause after all four Stargazers have bloomed. */
   bouquetSettleMs: 650,
   /** Final title fade-in duration. */

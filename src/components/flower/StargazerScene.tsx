@@ -11,17 +11,18 @@ import {
   STARGAZER_FRAGMENT_SHADER,
   STARGAZER_VERTEX_SHADER,
 } from "@/lib/flower/stargazerShaders";
+import type { FlowerInteractionState } from "@/types/story";
 import { FlowerFallback } from "./FlowerFallback";
 
 interface StargazerSceneProps {
   /** Reveals the initial solitary Stargazer lily from darkness. */
   active: boolean;
-  /** Triggers the continuous 1-to-4 procedural bouquet transformation once. */
-  bouquetTriggered: boolean;
-  /** Fired once the solitary flower materializes and is ready for interaction. */
-  onInteractiveReady?: () => void;
-  /** Fired once all four Stargazers and stems finish blooming. */
-  onBouquetComplete?: () => void;
+  /** Desired composition state; transitions smoothly in both directions. */
+  targetMode: "single" | "bouquet";
+  /** Fired once when the initial solitary Stargazer has fully materialized. */
+  onInitialReady?: () => void;
+  /** Fired whenever the bidirectional flower state settles or begins transitioning. */
+  onInteractionStateChange?: (state: FlowerInteractionState) => void;
 }
 
 const STRIDE_BYTES = 60; // 15 floats * 4 bytes
@@ -80,15 +81,16 @@ function createBuffer(
 
 export function StargazerScene({
   active,
-  bouquetTriggered,
-  onInteractiveReady,
-  onBouquetComplete,
+  targetMode,
+  onInitialReady,
+  onInteractionStateChange,
 }: StargazerSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
-  const bouquetTriggeredRef = useRef(bouquetTriggered);
-  const onInteractiveReadyRef = useRef(onInteractiveReady);
-  const onBouquetCompleteRef = useRef(onBouquetComplete);
+  const targetModeRef = useRef(targetMode);
+  const touchImpulseRef = useRef(0);
+  const onInitialReadyRef = useRef(onInitialReady);
+  const onInteractionStateChangeRef = useRef(onInteractionStateChange);
   const reducedMotion = usePrefersReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -101,41 +103,51 @@ export function StargazerScene({
   }, [active]);
 
   useEffect(() => {
-    bouquetTriggeredRef.current = bouquetTriggered;
-    scheduleRedrawRef.current?.();
-  }, [bouquetTriggered]);
+    if (targetModeRef.current !== targetMode) {
+      targetModeRef.current = targetMode;
+      touchImpulseRef.current = 1;
+      scheduleRedrawRef.current?.();
+    }
+  }, [targetMode]);
 
   useEffect(() => {
-    onInteractiveReadyRef.current = onInteractiveReady;
-  }, [onInteractiveReady]);
+    onInitialReadyRef.current = onInitialReady;
+  }, [onInitialReady]);
 
   useEffect(() => {
-    onBouquetCompleteRef.current = onBouquetComplete;
-  }, [onBouquetComplete]);
+    onInteractionStateChangeRef.current = onInteractionStateChange;
+  }, [onInteractionStateChange]);
 
   useEffect(() => {
     reducedMotionRef.current = reducedMotion;
     scheduleRedrawRef.current?.();
   }, [reducedMotion]);
 
-  // Trigger fallback lifecycle callbacks cleanly if WebGL is unavailable
+  // Fallback lifecycle handling when WebGL is unavailable
   useEffect(() => {
     if (!webglFailed || !active) return;
     const readyTimer = window.setTimeout(
-      () => onInteractiveReadyRef.current?.(),
+      () => onInitialReadyRef.current?.(),
       reducedMotion ? 350 : ANIMATION_TIMING.flowerRevealMs
     );
     return () => window.clearTimeout(readyTimer);
   }, [active, reducedMotion, webglFailed]);
 
   useEffect(() => {
-    if (!webglFailed || !bouquetTriggered) return;
-    const completeTimer = window.setTimeout(
-      () => onBouquetCompleteRef.current?.(),
-      reducedMotion ? 400 : 3200
+    if (!webglFailed) return;
+    if (targetMode === "bouquet") {
+      const t = window.setTimeout(
+        () => onInteractionStateChangeRef.current?.("bouquet"),
+        reducedMotion ? 400 : 3000
+      );
+      return () => window.clearTimeout(t);
+    }
+    const t = window.setTimeout(
+      () => onInteractionStateChangeRef.current?.("single"),
+      reducedMotion ? 350 : 2100
     );
-    return () => window.clearTimeout(completeTimer);
-  }, [bouquetTriggered, reducedMotion, webglFailed]);
+    return () => window.clearTimeout(t);
+  }, [reducedMotion, targetMode, webglFailed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -338,8 +350,8 @@ export function StargazerScene({
       let t = 0;
       let revealProgress = 0;
       let transformProgress = 0;
-      let reportedInteractive = false;
-      let reportedBouquet = false;
+      let reportedInitialReady = false;
+      let lastReportedInteraction: FlowerInteractionState = "single";
       let lastNow = performance.now();
 
       const scheduleDraw = () => {
@@ -433,40 +445,61 @@ export function StargazerScene({
           }
         }
 
-        if (revealProgress >= 1 && !reportedInteractive) {
-          reportedInteractive = true;
-          onInteractiveReadyRef.current?.();
+        if (revealProgress >= 1 && !reportedInitialReady) {
+          reportedInitialReady = true;
+          onInitialReadyRef.current?.();
         }
 
-        if (bouquetTriggeredRef.current) {
-          if (isReduced) {
-            transformProgress = 1;
-          } else {
+        const desiredTarget = targetModeRef.current === "bouquet" ? 1 : 0;
+
+        if (isReduced) {
+          transformProgress = desiredTarget;
+          touchImpulseRef.current = 0;
+        } else {
+          if (desiredTarget === 1 && transformProgress < 1) {
             transformProgress = Math.min(
               1,
               transformProgress +
                 (dt * 1000) / ANIMATION_TIMING.bouquetTransformMs
             );
+          } else if (desiredTarget === 0 && transformProgress > 0) {
+            transformProgress = Math.max(
+              0,
+              transformProgress -
+                (dt * 1000) / ANIMATION_TIMING.bouquetCollapseMs
+            );
+          }
+          if (touchImpulseRef.current > 0) {
+            touchImpulseRef.current = Math.max(
+              0,
+              touchImpulseRef.current - dt * 1.25
+            );
           }
         }
 
-        if (transformProgress >= 1 && !reportedBouquet) {
-          reportedBouquet = true;
-          onBouquetCompleteRef.current?.();
+        const nextInteractionState: FlowerInteractionState =
+          desiredTarget === 1
+            ? transformProgress >= 1
+              ? "bouquet"
+              : "expanding"
+            : transformProgress <= 0
+              ? "single"
+              : "collapsing";
+
+        if (
+          reportedInitialReady &&
+          nextInteractionState !== lastReportedInteraction
+        ) {
+          lastReportedInteraction = nextInteractionState;
+          onInteractionStateChangeRef.current?.(nextInteractionState);
         }
 
         const reveal0 = easeOutCubic(revealProgress);
         const tp = transformProgress;
 
-        // Phase 01: Touch reaction & gentle sway damping
-        const touchPulse =
-          tp > 0 && tp < 0.22
-            ? Math.sin(clamp01(tp / 0.22) * Math.PI)
-            : 0;
-        const touchSwayCalm =
-          tp > 0 && tp < 0.28
-            ? 1 - 0.55 * Math.sin(clamp01(tp / 0.28) * Math.PI)
-            : 1;
+        // Smooth decaying organic impulse triggered on touch in either direction
+        const touchPulse = Math.sin(touchImpulseRef.current * Math.PI);
+        const touchSwayCalm = 1 - 0.55 * touchPulse;
 
         // Phase 02: Original flower opens & glides gently into crown position
         const open0 = easeOutCubic(windowRange(tp, 0.06, 0.44));
@@ -485,7 +518,7 @@ export function StargazerScene({
         const rev2 = easeOutCubic(windowRange(tp, 0.48, 0.74));
         const open2 = easeInOutCubic(windowRange(tp, 0.54, 0.88));
 
-        const rev3 = easeOutCubic(windowRange(tp, 0.60, 0.86));
+        const rev3 = easeOutCubic(windowRange(tp, 0.6, 0.86));
         const open3 = easeInOutCubic(windowRange(tp, 0.66, 1.0));
 
         if (!isReduced) {
@@ -530,20 +563,20 @@ export function StargazerScene({
 
         const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
 
-        // Smooth camera pull-back from solitary flower framing to full 4-flower bouquet framing
+        // Smooth camera pull-back from solitary flower framing to enlarged (~15-17% larger) 4-flower bouquet framing
         const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
-        const focalBouquet = Math.min(6 / 2.28, (6 * asp) / 2.15);
+        const focalBouquet = Math.min(6 / 1.98, (6 * asp) / 1.84);
         const focal =
           focalSingle + (focalBouquet - focalSingle) * bouquetShift;
 
-        // Slight upward lift in bouquet state so the bottom title sits cleanly beneath stems
-        const targetLift = asp > 1 ? 0.26 : 0.18;
+        // Balanced upward lift in bouquet state so the enlarged bouquet sits cleanly above the bottom title
+        const targetLift = asp > 1 ? 0.2 : 0.22;
         const yOffset = targetLift * bouquetShift;
 
         const basePtSize = Math.max(
           1.7,
           (Math.min(targetCanvas.height, targetCanvas.width * 1.15) / 900) *
-            (2.5 - 0.28 * bouquetShift)
+            (2.5 - 0.18 * bouquetShift)
         );
         const ptSize = isCompactDevice ? basePtSize * 1.12 : basePtSize;
 
@@ -615,7 +648,7 @@ export function StargazerScene({
           isReduced &&
           activeRef.current &&
           revealProgress >= 1 &&
-          (!bouquetTriggeredRef.current || transformProgress >= 1);
+          transformProgress === desiredTarget;
 
         if (settledReduced) {
           rafId = 0;
@@ -665,7 +698,8 @@ export function StargazerScene({
       <div className="flex h-full w-full items-center justify-center">
         <FlowerFallback
           visible={active}
-          bouquetTriggered={bouquetTriggered}
+          targetMode={targetMode}
+          interactionState={targetMode === "bouquet" ? "bouquet" : "single"}
           revealMs={ANIMATION_TIMING.flowerRevealMs}
         />
       </div>
@@ -677,7 +711,7 @@ export function StargazerScene({
       ref={canvasRef}
       className="block h-full w-full touch-manipulation"
       aria-label={
-        bouquetTriggered
+        targetMode === "bouquet"
           ? "Procedural 3D bouquet of four pink Stargazer lilies"
           : "Procedural 3D pink Stargazer lily"
       }

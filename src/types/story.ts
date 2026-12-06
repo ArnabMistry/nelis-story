@@ -4,6 +4,12 @@ export type StoryPhase =
   | "transition"
   | "flower";
 
+export type FlowerInteractionState =
+  | "single"
+  | "expanding"
+  | "bouquet"
+  | "collapsing";
+
 export type OpeningState =
   | "opening"
   | "sentence-01"

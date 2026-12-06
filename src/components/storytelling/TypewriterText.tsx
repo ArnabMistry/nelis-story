@@ -1,7 +1,14 @@
 "use client";
 
 import { useMemo } from "react";
+import { ANIMATION_TIMING } from "@/config/animation";
 import { segmentGraphemes } from "@/lib/animation/typewriter";
+
+interface TypewriterHighlight {
+  prefix: string;
+  word: string;
+  suffix: string;
+}
 
 interface TypewriterTextProps {
   text: string;
@@ -11,6 +18,11 @@ interface TypewriterTextProps {
   fadeMs: number;
   isTyping: boolean;
   reducedMotion: boolean;
+  /** Optional inline word highlight (e.g., "Neli" in crimson). */
+  highlight?: TypewriterHighlight;
+  /** When true, fades surrounding text to opacity 0 while preserving the highlighted word in place. */
+  dissolveSurrounding?: boolean;
+  dissolveMs?: number;
 }
 
 interface GraphemeCell {
@@ -24,10 +36,15 @@ interface ParsedDisplayLine {
   cells: GraphemeCell[];
 }
 
-function buildDisplayLines(text: string): {
+function buildDisplayLines(
+  text: string,
+  highlight?: TypewriterHighlight
+): {
   lines: ParsedDisplayLine[];
   graphemes: string[];
   totalGraphemes: number;
+  highlightStart: number;
+  highlightEnd: number;
 } {
   const graphemes = segmentGraphemes(text);
   const lines: ParsedDisplayLine[] = [];
@@ -51,7 +68,20 @@ function buildDisplayLines(text: string): {
 
   lines.push({ key: `line-${lineIdx}`, cells: currentCells });
 
-  return { lines, graphemes, totalGraphemes: graphemes.length };
+  let highlightStart = -1;
+  let highlightEnd = -1;
+  if (highlight) {
+    highlightStart = segmentGraphemes(highlight.prefix).length;
+    highlightEnd = highlightStart + segmentGraphemes(highlight.word).length;
+  }
+
+  return {
+    lines,
+    graphemes,
+    totalGraphemes: graphemes.length,
+    highlightStart,
+    highlightEnd,
+  };
 }
 
 function findCursorAnchor(
@@ -101,17 +131,27 @@ export function TypewriterText({
   fadeMs,
   isTyping,
   reducedMotion,
+  highlight,
+  dissolveSurrounding = false,
+  dissolveMs,
 }: TypewriterTextProps) {
-  const display = useMemo(() => buildDisplayLines(text), [text]);
+  const display = useMemo(
+    () => buildDisplayLines(text, highlight),
+    [highlight, text]
+  );
   const safeCount = Math.max(0, Math.min(revealedCount, display.totalGraphemes));
 
   const transitionMs = visible
     ? reducedMotion
-      ? 450
-      : (fadeInMs ?? 240)
+      ? 350
+      : (fadeInMs ?? 280)
     : reducedMotion
-      ? Math.min(fadeMs, 350)
+      ? Math.min(fadeMs, 300)
       : fadeMs;
+
+  const surroundingFadeMs = reducedMotion
+    ? 350
+    : (dissolveMs ?? ANIMATION_TIMING.nameRetentionDissolveMs);
 
   const cursorAnchor = findCursorAnchor(
     display.lines,
@@ -128,10 +168,14 @@ export function TypewriterText({
         transition: `opacity ${transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
       }}
     >
-      <p className="story-typography text-[#f5ede4] text-center m-0 w-full">
+      <p className="story-typography text-[#F5EDE4] text-center m-0 w-full">
         {/* Screen-reader accessible complete sentence without character-by-character chatter */}
         <span className="sr-only">
-          {visible ? text.replace(/\n/g, " ") : ""}
+          {visible
+            ? dissolveSurrounding && highlight
+              ? highlight.word
+              : text.replace(/\n/g, " ")
+            : ""}
         </span>
 
         <span aria-hidden="true">
@@ -140,15 +184,26 @@ export function TypewriterText({
               {line.cells.length === 0 ? "\u00A0" : null}
               {line.cells.map((cell) => {
                 const isRevealed = cell.index < safeCount;
+                const isHighlighted =
+                  display.highlightStart >= 0 &&
+                  cell.index >= display.highlightStart &&
+                  cell.index < display.highlightEnd;
                 const hasCursorHere =
                   cursorAnchor !== null && cursorAnchor.index === cell.index;
 
                 return (
                   <span
                     key={cell.index}
-                    className="relative"
+                    className={
+                      isHighlighted ? "relative text-[#B21F3B]" : "relative"
+                    }
                     style={{
                       visibility: isRevealed ? "visible" : "hidden",
+                      opacity:
+                        dissolveSurrounding && !isHighlighted ? 0 : 1,
+                      transition: highlight
+                        ? `opacity ${surroundingFadeMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+                        : undefined,
                     }}
                   >
                     {cell.char}

@@ -1,12 +1,20 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { OPENING_SCRIPT, OPENING_TITLE } from "@/config/story";
+import {
+  getNextCharDelayMs,
+  segmentGraphemes,
+} from "@/lib/animation/typewriter";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
-import type { OpeningBeat, OpeningState } from "@/types/story";
-import { CinematicOpeningText } from "./CinematicOpeningText";
+import type {
+  FlowerInteractionState,
+  OpeningBeat,
+  OpeningState,
+} from "@/types/story";
+import { TypewriterText } from "./TypewriterText";
 
 const StargazerScene = dynamic(
   () =>
@@ -16,7 +24,7 @@ const StargazerScene = dynamic(
   { ssr: false }
 );
 
-type BeatPhase = "in" | "dissolving" | "out" | "dark";
+type BeatPhase = "typing" | "holding" | "dissolving" | "fading" | "dark";
 
 const SCENE_BEATS: Record<
   "sentence-01" | "sentence-02" | "sentence-03" | "name-reveal",
@@ -31,20 +39,59 @@ const SCENE_BEATS: Record<
 export function StoryExperience() {
   const reducedMotion = usePrefersReducedMotion();
   const [state, setState] = useState<OpeningState>("opening");
-  const [beatPhase, setBeatPhase] = useState<BeatPhase>("in");
+  const [beatPhase, setBeatPhase] = useState<BeatPhase>("dark");
+  const [revealedCount, setRevealedCount] = useState(0);
   const [runKey, setRunKey] = useState(0);
+
   const [glowVisible, setGlowVisible] = useState(false);
+  const [flowerReady, setFlowerReady] = useState(false);
+  const [flowerTargetMode, setFlowerTargetMode] = useState<"single" | "bouquet">(
+    "single"
+  );
+  const [flowerInteractionState, setFlowerInteractionState] =
+    useState<FlowerInteractionState>("single");
   const [showReplay, setShowReplay] = useState(false);
 
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
   const dragMovedRef = useRef(false);
 
-  // Opening text sequence state machine
+  const activeBeat = useMemo(() => {
+    if (
+      state === "sentence-01" ||
+      state === "sentence-02" ||
+      state === "sentence-03" ||
+      state === "name-reveal"
+    ) {
+      return SCENE_BEATS[state];
+    }
+    if (state === "name-retention") {
+      return SCENE_BEATS["name-reveal"];
+    }
+    return null;
+  }, [state]);
+
+  const graphemes = useMemo(
+    () => (activeBeat ? segmentGraphemes(activeBeat.text) : []),
+    [activeBeat]
+  );
+  const totalGraphemes = graphemes.length;
+  const charsPerSecond = Math.round(
+    1000 / ANIMATION_TIMING.baseCharIntervalMs
+  );
+
+  // Sequential prologue typewriter & name-retention state machine
   useEffect(() => {
     if (state === "opening") {
       const delay = reducedMotion ? 350 : ANIMATION_TIMING.initialBlackoutMs;
       const timer = window.setTimeout(() => {
-        setBeatPhase("in");
+        const firstBeatGraphemes = segmentGraphemes(OPENING_SCRIPT[0].text);
+        if (reducedMotion) {
+          setRevealedCount(firstBeatGraphemes.length);
+          setBeatPhase("holding");
+        } else {
+          setRevealedCount(0);
+          setBeatPhase("typing");
+        }
         setState("sentence-01");
       }, delay);
       return () => window.clearTimeout(timer);
@@ -53,56 +100,92 @@ export function StoryExperience() {
     if (
       state === "sentence-01" ||
       state === "sentence-02" ||
-      state === "sentence-03"
+      state === "sentence-03" ||
+      state === "name-reveal"
     ) {
-      const beat = SCENE_BEATS[state];
-      const fadeInMs = reducedMotion ? 350 : ANIMATION_TIMING.cinematicFadeInMs;
-      const holdMs = reducedMotion
-        ? 1700
-        : (beat.holdMs ?? ANIMATION_TIMING.cinematicHoldMs);
-      const fadeOutMs = reducedMotion ? 300 : ANIMATION_TIMING.cinematicFadeOutMs;
-      const darkMs = reducedMotion ? 220 : ANIMATION_TIMING.betweenBeatsBlackMs;
+      if (!activeBeat) return;
 
-      if (beatPhase === "in") {
-        const timer = window.setTimeout(
-          () => setBeatPhase("out"),
-          fadeInMs + holdMs
+      if (beatPhase === "typing") {
+        if (reducedMotion) {
+          const timer = window.setTimeout(() => {
+            setRevealedCount(totalGraphemes);
+            setBeatPhase("holding");
+          }, 0);
+          return () => window.clearTimeout(timer);
+        }
+
+        if (revealedCount >= totalGraphemes) {
+          const timer = window.setTimeout(() => {
+            setBeatPhase("holding");
+          }, 0);
+          return () => window.clearTimeout(timer);
+        }
+
+        const delay = getNextCharDelayMs(
+          graphemes,
+          revealedCount,
+          charsPerSecond
         );
+        const timer = window.setTimeout(() => {
+          const nextCount = revealedCount + 1;
+          setRevealedCount(nextCount);
+          if (nextCount >= totalGraphemes) {
+            setBeatPhase("holding");
+          }
+        }, delay);
         return () => window.clearTimeout(timer);
       }
 
-      if (beatPhase === "out") {
-        const timer = window.setTimeout(() => setBeatPhase("dark"), fadeOutMs);
+      if (beatPhase === "holding") {
+        const holdMs = reducedMotion
+          ? 1800
+          : (activeBeat.holdMs ?? ANIMATION_TIMING.cinematicHoldMs);
+
+        const timer = window.setTimeout(() => {
+          if (state === "name-reveal") {
+            setBeatPhase("dissolving");
+            setState("name-retention");
+          } else {
+            setBeatPhase("fading");
+          }
+        }, holdMs);
+        return () => window.clearTimeout(timer);
+      }
+
+      if (beatPhase === "fading") {
+        const fadeOutMs = reducedMotion
+          ? 300
+          : (activeBeat.fadeOutMs ?? ANIMATION_TIMING.cinematicFadeOutMs);
+        const timer = window.setTimeout(() => {
+          const nextState: OpeningState =
+            state === "sentence-01"
+              ? "sentence-02"
+              : state === "sentence-02"
+                ? "sentence-03"
+                : "name-reveal";
+          // Mount next sentence invisibly in its final layout before typing begins
+          setRevealedCount(0);
+          setBeatPhase("dark");
+          setState(nextState);
+        }, fadeOutMs);
         return () => window.clearTimeout(timer);
       }
 
       if (beatPhase === "dark") {
-        const nextState: OpeningState =
-          state === "sentence-01"
-            ? "sentence-02"
-            : state === "sentence-02"
-              ? "sentence-03"
-              : "name-reveal";
+        const darkMs = reducedMotion
+          ? 240
+          : ANIMATION_TIMING.betweenBeatsBlackMs;
         const timer = window.setTimeout(() => {
-          setBeatPhase("in");
-          setState(nextState);
+          if (reducedMotion) {
+            setRevealedCount(totalGraphemes);
+            setBeatPhase("holding");
+          } else {
+            setRevealedCount(0);
+            setBeatPhase("typing");
+          }
         }, darkMs);
         return () => window.clearTimeout(timer);
       }
-    }
-
-    if (state === "name-reveal") {
-      const beat = SCENE_BEATS["name-reveal"];
-      const fadeInMs = reducedMotion ? 350 : ANIMATION_TIMING.cinematicFadeInMs;
-      const holdMs = reducedMotion
-        ? 1600
-        : (beat.holdMs ?? ANIMATION_TIMING.cinematicHoldMs);
-
-      const timer = window.setTimeout(() => {
-        setBeatPhase("dissolving");
-        setState("name-retention");
-      }, fadeInMs + holdMs);
-      return () => window.clearTimeout(timer);
     }
 
     if (state === "name-retention") {
@@ -119,13 +202,13 @@ export function StoryExperience() {
 
       if (beatPhase === "dissolving") {
         const timer = window.setTimeout(
-          () => setBeatPhase("out"),
+          () => setBeatPhase("fading"),
           dissolveMs + nameHoldMs
         );
         return () => window.clearTimeout(timer);
       }
 
-      if (beatPhase === "out") {
+      if (beatPhase === "fading") {
         const timer = window.setTimeout(() => setBeatPhase("dark"), nameFadeMs);
         return () => window.clearTimeout(timer);
       }
@@ -162,25 +245,55 @@ export function StoryExperience() {
       }, replayDelay);
       return () => window.clearTimeout(timer);
     }
-  }, [beatPhase, reducedMotion, state]);
+  }, [
+    activeBeat,
+    beatPhase,
+    charsPerSecond,
+    graphemes,
+    reducedMotion,
+    revealedCount,
+    state,
+    totalGraphemes,
+  ]);
 
-  const handleFlowerReady = useCallback(() => {
+  const handleFlowerInitialReady = useCallback(() => {
+    setFlowerReady(true);
+    setFlowerInteractionState("single");
     setState((current) =>
       current === "flower-intro" ? "flower-interactive" : current
     );
   }, []);
 
-  const triggerBouquetTransformation = useCallback(() => {
-    setState((current) =>
-      current === "flower-interactive" ? "bouquet-transforming" : current
-    );
-  }, []);
+  const handleInteractionStateChange = useCallback(
+    (nextFlowerState: FlowerInteractionState) => {
+      setFlowerInteractionState(nextFlowerState);
+      if (nextFlowerState === "bouquet") {
+        setState((current) =>
+          current === "bouquet-transforming" ? "bouquet-complete" : current
+        );
+      }
+    },
+    []
+  );
 
-  const handleBouquetComplete = useCallback(() => {
-    setState((current) =>
-      current === "bouquet-transforming" ? "bouquet-complete" : current
-    );
-  }, []);
+  const toggleFlowerComposition = useCallback(() => {
+    if (!flowerReady) return;
+
+    if (flowerInteractionState === "single") {
+      setFlowerTargetMode("bouquet");
+      setFlowerInteractionState("expanding");
+      setState((current) =>
+        current === "flower-interactive" ? "bouquet-transforming" : current
+      );
+      return;
+    }
+
+    if (flowerInteractionState === "bouquet") {
+      setFlowerTargetMode("single");
+      setFlowerInteractionState("collapsing");
+    }
+    // Safely ignore taps while expanding or collapsing
+  }, [flowerInteractionState, flowerReady]);
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -209,13 +322,17 @@ export function StoryExperience() {
       return;
     }
     pointerDownPos.current = null;
-    triggerBouquetTransformation();
-  }, [triggerBouquetTransformation]);
+    toggleFlowerComposition();
+  }, [toggleFlowerComposition]);
 
   const handleReplay = useCallback(() => {
     setGlowVisible(false);
+    setFlowerReady(false);
+    setFlowerTargetMode("single");
+    setFlowerInteractionState("single");
     setShowReplay(false);
-    setBeatPhase("in");
+    setRevealedCount(0);
+    setBeatPhase("dark");
     setRunKey((prev) => prev + 1);
     setState("opening");
   }, []);
@@ -228,58 +345,74 @@ export function StoryExperience() {
     state === "name-reveal" ||
     state === "name-retention";
 
-  const activeBeat =
-    state === "sentence-01" ||
-    state === "sentence-02" ||
-    state === "sentence-03" ||
-    state === "name-reveal"
-      ? SCENE_BEATS[state]
-      : state === "name-retention"
-        ? SCENE_BEATS["name-reveal"]
-        : null;
+  const isBeatVisible =
+    beatPhase === "typing" ||
+    beatPhase === "holding" ||
+    beatPhase === "dissolving";
 
   const shouldMountFlower = !isTextPhase;
-  const isFlowerInteractive = state === "flower-interactive";
-  const isBouquetTriggered =
-    state === "bouquet-transforming" ||
-    state === "bouquet-complete" ||
-    state === "title-reveal";
+  const canInteractWithFlower =
+    flowerReady &&
+    (flowerInteractionState === "single" ||
+      flowerInteractionState === "bouquet");
+  const isBouquetGlow =
+    flowerTargetMode === "bouquet" ||
+    flowerInteractionState === "bouquet" ||
+    flowerInteractionState === "expanding";
   const isTitleVisible = state === "title-reveal";
 
   const statusAnnouncement =
-    state === "flower-interactive"
-      ? "A single pink Stargazer lily rests in darkness. Activate to bloom a bouquet of four."
-      : state === "bouquet-transforming"
+    !flowerReady
+      ? ""
+      : flowerInteractionState === "expanding"
         ? "Three more Stargazer lilies bloom into a bouquet."
-        : state === "title-reveal"
-          ? `${OPENING_TITLE.title}. ${OPENING_TITLE.subtitle}`
-          : "";
+        : flowerInteractionState === "collapsing"
+          ? "The bouquet gently returns to a single Stargazer lily."
+          : state === "title-reveal" && flowerInteractionState === "bouquet"
+            ? `${OPENING_TITLE.title}. ${OPENING_TITLE.subtitle}`
+            : flowerInteractionState === "single"
+              ? "A single pink Stargazer lily rests in darkness. Activate to bloom a bouquet of four."
+              : "A bouquet of four pink Stargazer lilies. Activate to return to a single flower.";
 
   return (
     <main
       className="relative min-h-story w-full overflow-hidden bg-[#050505]"
       aria-label="Strangers Until October"
     >
-      {/* Opening cinematic statements & name retention */}
+      {/* Opening typewriter statements & crimson name retention */}
       {isTextPhase && (
         <section
           className="relative flex min-h-story w-full items-center justify-center story-safe-area"
           aria-label="Opening prologue"
           aria-live="polite"
         >
-          {activeBeat && beatPhase !== "dark" && (
-            <CinematicOpeningText
-              key={`${runKey}-${activeBeat.id}`}
-              beat={activeBeat}
-              dissolveSurrounding={state === "name-retention"}
-              fadingOut={beatPhase === "out"}
-              reducedMotion={reducedMotion}
-            />
-          )}
+          <div className="w-full max-w-[30ch] sm:max-w-[34ch] mx-auto">
+            {activeBeat &&
+              !(state === "name-retention" && beatPhase === "dark") && (
+                <TypewriterText
+                  key={`${runKey}-${activeBeat.id}`}
+                  text={activeBeat.text}
+                  revealedCount={revealedCount}
+                  visible={isBeatVisible}
+                  fadeInMs={activeBeat.fadeInMs ?? 280}
+                  fadeMs={
+                    state === "name-retention"
+                      ? ANIMATION_TIMING.nameFinalFadeMs
+                      : (activeBeat.fadeOutMs ??
+                        ANIMATION_TIMING.cinematicFadeOutMs)
+                  }
+                  isTyping={beatPhase === "typing"}
+                  reducedMotion={reducedMotion}
+                  highlight={activeBeat.highlight}
+                  dissolveSurrounding={state === "name-retention"}
+                  dissolveMs={ANIMATION_TIMING.nameRetentionDissolveMs}
+                />
+              )}
+          </div>
         </section>
       )}
 
-      {/* Lazy-loaded WebGL Stargazer reveal, interaction, bouquet growth, and title */}
+      {/* Lazy-loaded WebGL Stargazer reveal, reversible 1<->4 bouquet interaction, and title */}
       {shouldMountFlower && (
         <section
           key={`flower-${runKey}`}
@@ -293,9 +426,9 @@ export function StoryExperience() {
           <div className="absolute inset-0">
             <StargazerScene
               active={shouldMountFlower}
-              bouquetTriggered={isBouquetTriggered}
-              onInteractiveReady={handleFlowerReady}
-              onBouquetComplete={handleBouquetComplete}
+              targetMode={flowerTargetMode}
+              onInitialReady={handleFlowerInitialReady}
+              onInteractionStateChange={handleInteractionStateChange}
             />
           </div>
 
@@ -308,21 +441,30 @@ export function StoryExperience() {
               transition: `opacity ${
                 reducedMotion ? 350 : ANIMATION_TIMING.glowFadeInMs
               }ms cubic-bezier(0.22, 1, 0.36, 1)`,
-              background: isBouquetTriggered
-                ? "radial-gradient(circle at 50% 45%, rgba(232, 130, 162, 0.16) 0%, rgba(168, 36, 82, 0.08) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(5, 5, 5, 0) 74%)"
+              background: isBouquetGlow
+                ? "radial-gradient(circle at 50% 44%, rgba(232, 130, 162, 0.16) 0%, rgba(168, 36, 82, 0.08) 32%, rgba(92, 14, 42, 0.03) 54%, rgba(5, 5, 5, 0) 74%)"
                 : "radial-gradient(circle at 50% 50%, rgba(232, 130, 162, 0.15) 0%, rgba(168, 36, 82, 0.07) 28%, rgba(92, 14, 42, 0.03) 48%, rgba(5, 5, 5, 0) 68%)",
             }}
           />
 
           {/* Keyboard- and touch-accessible flower activation surface */}
-          {isFlowerInteractive && (
+          {flowerReady && (
             <button
               type="button"
+              disabled={!canInteractWithFlower}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onClick={handleFlowerActivate}
-              className="absolute inset-0 z-10 h-full w-full cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e88ca5]/55"
-              aria-label="Touch the Stargazer lily to bloom a bouquet of four"
+              className={`absolute inset-0 z-10 h-full w-full bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e88ca5]/55 ${
+                canInteractWithFlower
+                  ? "cursor-pointer pointer-events-auto"
+                  : "cursor-default pointer-events-none"
+              }`}
+              aria-label={
+                flowerInteractionState === "bouquet"
+                  ? "Touch the bouquet to return to a single Stargazer lily"
+                  : "Touch the Stargazer lily to bloom a bouquet of four"
+              }
             />
           )}
 

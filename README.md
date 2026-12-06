@@ -4,8 +4,8 @@ A personal, mobile-first interactive storytelling web application built with Nex
 
 ## Opening Experience
 
-- **Prologue & Name Retention:** Opens onto a `#050505` midnight-black canvas with `Cormorant Garamond` serif typography (`#F5EDE4`), presenting four sequential trailer-paced statements culminating in *"Until one October, the universe led me to Neli."* — where surrounding words dissolve into darkness while `Neli` remains stationary in crimson (`#B21F3B`).
-- **Interactive Stargazer Reveal & 1-to-4 Bouquet Transformation:** Emerges as a single interactive procedural Stargazer lily with pointer/touch tilt and parallax, returning smoothly to its resting sway on release. Activating the flower triggers a continuous 4-phase botanical transformation: touch response, hero petal opening, staggered growth of four curved stems from a shared lower arrangement, and staggered bud-to-bloom unfurling of three companion Stargazers, followed by a gentle camera pull-back and the closing title card (*"Strangers Until October — A story yet to unfold."*).
+- **Prologue & Name Retention:** Opens onto a `#050505` midnight-black canvas with `Cormorant Garamond` serif typography (`#F5EDE4`), presenting four sequential statements using the grapheme-based layout-preserving typewriter (`TypewriterText.tsx` & `typewriter.ts`) culminating in *"Until one October, the universe led me to Neli."* — where surrounding words dissolve into darkness while `Neli` remains stationary in crimson (`#B21F3B`).
+- **Interactive Stargazer Reveal & Reversible 1-to-4 Bouquet:** Emerges as a single interactive procedural Stargazer lily with pointer/touch tilt and parallax, returning smoothly to its resting sway on release. Activating the flower triggers a continuous, reversible 4-phase botanical transformation (`single` ↔ `expanding` ↔ `bouquet` ↔ `collapsing`): touch response, hero petal opening, staggered growth of four curved stems, and staggered bud-to-bloom unfurling of three companion Stargazers, followed by a camera pull-back and the closing title card (*"Strangers Until October — A story yet to unfold."*).
 - **Accessibility & Fallback:** Full `prefers-reduced-motion` support, keyboard-accessible flower activation (`Enter` / `Space`), polite screen-reader announcements, and an SVG 1-to-4 bouquet fallback (`src/components/flower/FlowerFallback.tsx`) when WebGL is unavailable.
 
 ## Tech Stack
@@ -29,10 +29,9 @@ src/
       FlowerFallback.tsx                # Non-WebGL SVG 1-to-4 Stargazer lily fallback
       StargazerScene.tsx                # Single WebGL context lifecycle, pointer parallax, bouquet animation
     storytelling/
-      CinematicOpeningText.tsx          # Fade/drift opening scenes & layout-preserving name retention
       StoryExperience.tsx               # Explicit OpeningState orchestrator & title reveal
       StorySequence.tsx                 # Preserved chapter typewriter engine
-      TypewriterText.tsx                # Preserved grapheme-based layout-preserving typewriter
+      TypewriterText.tsx                # Layout-preserving grapheme typewriter with name retention
   config/
     animation.ts                        # Centralized timing constants
     story.ts                            # Opening script, title copy, and chapter defaults
