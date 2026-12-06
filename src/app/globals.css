@@ -1,9 +1,10 @@
 @import "tailwindcss";
 
 :root {
-  --bg-midnight: #000000;
+  --bg-midnight: #050505;
   --text-ivory: #f5ede4;
-  --text-ivory-muted: rgba(245, 237, 228, 0.56);
+  --text-crimson: #b21f3b;
+  --text-muted-warm: rgba(245, 237, 228, 0.62);
   --accent-petal: #e88ca5;
   --accent-petal-glow: rgba(232, 140, 165, 0.16);
 }
@@ -44,10 +45,28 @@ body {
 
 .story-typography {
   font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
-  font-size: clamp(1.375rem, 4.8vw, 2.5rem);
+  font-size: clamp(1.375rem, 4.7vw, 2.375rem);
   font-weight: 400;
   line-height: 1.55;
   letter-spacing: 0.015em;
+}
+
+.story-title-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.75rem, 5.4vw, 3rem);
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+}
+
+.story-subtitle-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1rem, 2.8vw, 1.3rem);
+  font-style: italic;
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: 0.03em;
+  color: var(--text-muted-warm);
 }
 
 @keyframes cursorBlink {

@@ -4,6 +4,42 @@ export type StoryPhase =
   | "transition"
   | "flower";
 
+export type OpeningState =
+  | "opening"
+  | "sentence-01"
+  | "sentence-02"
+  | "sentence-03"
+  | "name-reveal"
+  | "name-retention"
+  | "flower-intro"
+  | "flower-interactive"
+  | "bouquet-transforming"
+  | "bouquet-complete"
+  | "title-reveal";
+
+export interface OpeningBeat {
+  id: string;
+  state: Extract<
+    OpeningState,
+    "sentence-01" | "sentence-02" | "sentence-03" | "name-reveal"
+  >;
+  text: string;
+  /** Optional prefix / highlight / suffix split for layout-preserving word retention. */
+  highlight?: {
+    prefix: string;
+    word: string;
+    suffix: string;
+  };
+  fadeInMs?: number;
+  holdMs?: number;
+  fadeOutMs?: number;
+}
+
+export interface OpeningTitleConfig {
+  title: string;
+  subtitle: string;
+}
+
 export interface StoryLine {
   id: string;
   /** Narrative text; supports optional `\n` for intentional line breaks. */

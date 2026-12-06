@@ -11,8 +11,8 @@ const cormorantGaramond = Cormorant_Garamond({
 });
 
 export const metadata: Metadata = {
-  title: "Neli's Story",
-  description: "A personal interactive story.",
+  title: "Strangers Until October — Neli's Story",
+  description: "A personal interactive story dedicated to Neli.",
   robots: {
     index: false,
     follow: false,
@@ -23,7 +23,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#000000",
+  themeColor: "#050505",
   colorScheme: "dark",
 };
 
@@ -31,9 +31,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${cormorantGaramond.variable} bg-black text-[#f5ede4] antialiased`}
+      className={`${cormorantGaramond.variable} bg-[#050505] text-[#f5ede4] antialiased`}
     >
-      <body className="min-h-story bg-black text-[#f5ede4] overflow-x-hidden selection:bg-[#d96b8c]/30 selection:text-[#fff6f8]">
+      <body className="min-h-story bg-[#050505] text-[#f5ede4] overflow-x-hidden selection:bg-[#b21f3b]/35 selection:text-[#f5ede4]">
         {children}
       </body>
     </html>

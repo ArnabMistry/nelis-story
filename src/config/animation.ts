@@ -1,24 +1,43 @@
 export const ANIMATION_TIMING = {
   /** Initial uninterrupted midnight-black pause before text begins. */
-  initialBlackoutMs: 750,
-  /** Base typing cadence in milliseconds per character. */
+  initialBlackoutMs: 900,
+  /** Cinematic sentence fade-in duration. */
+  cinematicFadeInMs: 900,
+  /** Comfortable reading hold duration per opening beat. */
+  cinematicHoldMs: 2500,
+  /** Smooth sentence fade-out duration. */
+  cinematicFadeOutMs: 700,
+  /** Brief dark pause between consecutive opening sentences. */
+  betweenBeatsBlackMs: 460,
+  /** Duration for surrounding words to dissolve while Neli remains visible. */
+  nameRetentionDissolveMs: 950,
+  /** Duration Neli remains alone in crimson before fading out. */
+  nameRetentionHoldMs: 2700,
+  /** Duration for Neli to fade into darkness before the flower reveal. */
+  nameFinalFadeMs: 850,
+  /** Pure black pause before the solitary Stargazer emerges. */
+  preFlowerBlackMs: 700,
+  /** Subtle ambient glow build-up duration. */
+  glowFadeInMs: 1300,
+  /** Initial solitary Stargazer lily materialization duration. */
+  flowerRevealMs: 2200,
+  /** Continuous procedural transformation from 1 Stargazer to a 4-flower bouquet. */
+  bouquetTransformMs: 4200,
+  /** Brief settling pause after all four Stargazers have bloomed. */
+  bouquetSettleMs: 650,
+  /** Final title fade-in duration. */
+  titleRevealMs: 1300,
+  /** Delay after title reveal before a discreet Replay cue appears. */
+  replayRevealDelayMs: 2600,
+
+  /** Legacy / chapter typewriter cadence constants preserved for StorySequence. */
   baseCharIntervalMs: 44,
-  /** Extra natural pauses after punctuation marks. */
   commaPauseMs: 190,
   periodPauseMs: 280,
   ellipsisDotPauseMs: 140,
-  /** Default time a completed sentence remains visible before fading out. */
   defaultHoldMs: 1850,
-  /** Duration of the sentence fade-in / fade-out transition. */
   defaultFadeMs: 750,
-  /** Brief breath of darkness between consecutive sentences. */
   betweenLinesDarknessMs: 420,
-  /** Near-total darkness pause after final sentence before the glow & flower reveal. */
   preRevealDarknessMs: 900,
-  /** Duration of the subtle pink radial glow build-up before flower materializes. */
-  glowFadeInMs: 1100,
-  /** Duration of the flower materialization fade/bloom transition. */
-  flowerRevealMs: 2200,
-  /** Delay before the discreet skip-intro hint becomes faintly visible. */
   skipButtonDelayMs: 1400,
 } as const;
