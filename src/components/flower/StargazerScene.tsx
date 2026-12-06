@@ -375,6 +375,26 @@ export function StargazerScene({
         uYOffset: context.getUniformLocation(flowerProgram, "uYOffset"),
         uAwaken: context.getUniformLocation(flowerProgram, "uAwaken"),
         uAwakenWave: context.getUniformLocation(flowerProgram, "uAwakenWave"),
+        uLetterMode: context.getUniformLocation(flowerProgram, "uLetterMode"),
+        uLetterVisibility: context.getUniformLocation(
+          flowerProgram,
+          "uLetterVisibility"
+        ),
+        uBloomProgress: context.getUniformLocation(
+          flowerProgram,
+          "uBloomProgress"
+        ),
+        uPetalOpen: context.getUniformLocation(flowerProgram, "uPetalOpen"),
+        uPetalSpread: context.getUniformLocation(flowerProgram, "uPetalSpread"),
+        uFlowerScale: context.getUniformLocation(flowerProgram, "uFlowerScale"),
+        uFlowerBrightness: context.getUniformLocation(
+          flowerProgram,
+          "uFlowerBrightness"
+        ),
+        uStamenReveal: context.getUniformLocation(
+          flowerProgram,
+          "uStamenReveal"
+        ),
         uPan: context.getUniformLocation(flowerProgram, "uPan"),
         uAnchorShift: context.getUniformLocation(flowerProgram, "uAnchorShift"),
         uCenter0: context.getUniformLocation(flowerProgram, "uCenter0"),
@@ -872,7 +892,16 @@ export function StargazerScene({
           focalSingle + (focalBouquet - focalSingle) * bouquetShift;
 
         const targetLift = asp > 1 ? 0.32 : 0.44;
-        const yOffset = targetLift * bouquetShift;
+        const bloom = smoothedLetterBloom;
+        const petalOpen = isLetterBg ? 0.15 + 0.85 * easeInOutCubic(bloom) : 1.0;
+        const petalSpread = isLetterBg ? 0.18 + 0.82 * easeOutCubic(windowRange(bloom, 0.12, 1.0)) : 0.0;
+        const flowerScale = isLetterBg ? 0.55 + 0.55 * easeInOutCubic(bloom) : 1.0;
+        const flowerBrightness = isLetterBg ? 0.35 + 0.43 * easeOutCubic(bloom) : 1.0;
+        const stamenReveal = isLetterBg ? 0.1 + 0.9 * easeOutCubic(windowRange(bloom, 0.22, 0.88)) : 1.0;
+        const letterStemGrowth = isLetterBg ? 0.45 + 0.55 * easeInOutCubic(bloom) : stem0;
+        const letterYOffset = isLetterBg ? -0.22 + 0.28 * easeOutCubic(bloom) : targetLift * bouquetShift;
+
+        const yOffset = letterYOffset;
 
         const basePtSize = Math.max(
           1.7,
@@ -907,17 +936,36 @@ export function StargazerScene({
         context.uniform1f(uniforms.uYOffset, yOffset);
         context.uniform1f(uniforms.uAwaken, awakenIntensity);
         context.uniform1f(uniforms.uAwakenWave, awakenWave);
+        context.uniform1f(uniforms.uLetterMode, isLetterBg ? 1.0 : 0.0);
+        context.uniform1f(
+          uniforms.uLetterVisibility,
+          isLetterBg ? letterTransitionBlend : 1.0
+        );
+        context.uniform1f(uniforms.uBloomProgress, bloom);
+        context.uniform1f(uniforms.uPetalOpen, petalOpen);
+        context.uniform1f(uniforms.uPetalSpread, petalSpread);
+        context.uniform1f(uniforms.uFlowerScale, flowerScale);
+        context.uniform1f(uniforms.uFlowerBrightness, flowerBrightness);
+        context.uniform1f(uniforms.uStamenReveal, stamenReveal);
         context.uniform2f(uniforms.uPan, panX, panY);
 
         context.uniform4f(uniforms.uFlowerReveal, reveal0, rev1, rev2, rev3);
         context.uniform4f(uniforms.uFlowerOpen, open0, open1, open2, open3);
-        context.uniform4f(uniforms.uStemGrowth, stem0, stem1, stem2, stem3);
+        context.uniform4f(
+          uniforms.uStemGrowth,
+          isLetterBg ? letterStemGrowth : stem0,
+          stem1,
+          stem2,
+          stem3
+        );
 
         if (reveal0 > 0.002 && ptsBuf && connBuf && hairBuf) {
           const isBouquetVisible = !isLetterBg && tp > 0.001;
-          const ptsDrawCount = isBouquetVisible
-            ? ptsBuf.count
-            : geometry.solitaryPointCount;
+          const ptsDrawCount = isLetterBg
+            ? geometry.heroWithStemPointCount
+            : isBouquetVisible
+              ? ptsBuf.count
+              : geometry.solitaryPointCount;
           const connDrawCount = isBouquetVisible
             ? connBuf.count
             : geometry.solitaryConnectionCount;
@@ -925,9 +973,19 @@ export function StargazerScene({
             ? hairBuf.count
             : geometry.solitaryHairCount;
 
+          const letterPointAlpha =
+            (0.14 + 0.16 * easeOutCubic(bloom)) * letterTransitionBlend;
+          const letterConnAlpha =
+            (0.025 + 0.035 * easeOutCubic(bloom)) * letterTransitionBlend;
+          const letterHairAlpha =
+            (0.06 + 0.12 * easeOutCubic(bloom)) * letterTransitionBlend;
+
           context.disable(context.BLEND);
           context.depthMask(true);
-          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.25 * letterTransitionBlend : 1.0);
+          context.uniform1f(
+            uniforms.uAlpha,
+            isLetterBg ? letterPointAlpha : 1.0
+          );
           context.uniform1f(uniforms.uBias, 0.0);
           bindAttributes(ptsBuf.buffer);
           context.drawArrays(context.POINTS, 0, ptsDrawCount);
@@ -936,11 +994,17 @@ export function StargazerScene({
           context.blendFunc(context.SRC_ALPHA, context.ONE_MINUS_SRC_ALPHA);
           context.depthMask(false);
 
-          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.04 * letterTransitionBlend : 0.09);
+          context.uniform1f(
+            uniforms.uAlpha,
+            isLetterBg ? letterConnAlpha : 0.09
+          );
           bindAttributes(connBuf.buffer);
           context.drawArrays(context.LINES, 0, connDrawCount);
 
-          context.uniform1f(uniforms.uAlpha, isLetterBg ? 0.14 * letterTransitionBlend : 0.36);
+          context.uniform1f(
+            uniforms.uAlpha,
+            isLetterBg ? letterHairAlpha : 0.36
+          );
           context.uniform1f(uniforms.uBias, 0.004);
           bindAttributes(hairBuf.buffer);
           context.drawArrays(context.LINES, 0, hairDrawCount);

@@ -12,6 +12,7 @@ attribute vec4 aMeta; // x: partId (0..3 flowers, 10..13 stems), y: uParam, z: r
 uniform mat3 uR;
 uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uMotion;
 uniform float uBouquetShift, uTouchPulse, uYOffset, uAwaken, uAwakenWave;
+uniform float uLetterMode, uLetterVisibility, uBloomProgress, uPetalOpen, uPetalSpread, uFlowerScale, uFlowerBrightness, uStamenReveal;
 uniform vec2 uPan;
 uniform vec3 uAnchorShift;
 uniform vec3 uCenter0, uCenter1, uCenter2, uCenter3;
@@ -51,10 +52,20 @@ void main() {
     // Keep Stem 0 attached to Flower 0 while Flower 0 drifts to bouquet crown
     p -= stemMask.x * (1.0 - uBouquetShift) * uAnchorShift * uParam;
 
-    float tipMask = 1.0 - smoothstep(stemProg - 0.07, stemProg + 0.02, uParam);
-    float startMask = smoothstep(0.0, 0.05, stemProg);
-    float rootFade = smoothstep(0.0, 0.24, uParam);
-    reveal = tipMask * startMask * rootFade;
+    if (uLetterMode > 0.5) {
+      // Scale stem elongation organically downward from flower receptacle and follow flower scale
+      vec3 stemRel = p - uCenter0;
+      stemRel.y *= stemProg;
+      stemRel.xz *= mix(0.82, 1.0, stemProg);
+      p = uCenter0 + stemRel * uFlowerScale;
+      float rootFade = smoothstep(0.0, 0.22, uParam);
+      reveal = stemMask.x * rootFade;
+    } else {
+      float tipMask = 1.0 - smoothstep(stemProg - 0.07, stemProg + 0.02, uParam);
+      float startMask = smoothstep(0.0, 0.05, stemProg);
+      float rootFade = smoothstep(0.0, 0.24, uParam);
+      reveal = tipMask * startMask * rootFade;
+    }
   } else {
     // Flowers (partId 0..3)
     vec4 fMask = vec4(
@@ -75,18 +86,34 @@ void main() {
     vec3 rad = rel - fAxis * dot(rel, fAxis);
 
     if (fMask.x > 0.5) {
-      // Original solitary flower: blooms slightly wider in Phase 02 & responds to awakening energy
-      float openAmt = (flowerOpen + 0.22 * uAwaken) * uParam;
-      p += rad * (0.11 * openAmt + 0.04 * uTouchPulse * uParam);
-      p -= fAxis * (0.05 * openAmt);
-      p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.025 * uAwaken + 0.02 * uTouchPulse);
+      if (uLetterMode > 0.5) {
+        if (role > 0.5) {
+          // Stamens emerge gradually as petals unfurl
+          reveal = flowerRev * clamp(uStamenReveal, 0.08, 1.0);
+          p = fCenter + (p - fCenter) * (0.45 + 0.55 * uPetalOpen) * uFlowerScale;
+        } else {
+          // Petals transition from gathered bud (uPetalOpen ~ 0.15) to lush curved bloom (1.0)
+          float closed = clamp(1.0 - uPetalOpen, 0.0, 1.0);
+          p -= rad * (0.64 * closed * (0.28 + 0.72 * uParam));
+          p += fAxis * (0.26 * closed * uParam);
+          p += rad * (0.14 * uPetalSpread * uParam * uParam);
+          p -= fAxis * (0.045 * uPetalSpread * uParam);
+          p = fCenter + (p - fCenter) * uFlowerScale;
+        }
+      } else {
+        // Original solitary flower: blooms slightly wider in Phase 02 & responds to awakening energy
+        float openAmt = (flowerOpen + 0.22 * uAwaken) * uParam;
+        p += rad * (0.11 * openAmt + 0.04 * uTouchPulse * uParam);
+        p -= fAxis * (0.05 * openAmt);
+        p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.025 * uAwaken + 0.02 * uTouchPulse);
 
-      // Gentle inward settle during initial emergence
-      float invReveal = 1.0 - flowerRev;
-      p += normalize(p + vec3(0.0, 0.0, 0.001)) * (invReveal * 0.055);
+        // Gentle inward settle during initial emergence
+        float invReveal = 1.0 - flowerRev;
+        p += normalize(p + vec3(0.0, 0.0, 0.001)) * (invReveal * 0.055);
 
-      // Smoothly lift & anchor Flower 0 into the bouquet crown
-      p += uAnchorShift * uBouquetShift;
+        // Smoothly lift & anchor Flower 0 into the bouquet crown
+        p += uAnchorShift * uBouquetShift;
+      }
     } else {
       // Companion flowers 1..3: unfold organically from compact buds
       float bud = 1.0 - flowerOpen;
@@ -141,7 +168,18 @@ void main() {
   vec3 litCol = aCol;
 
   // Phase Three awakening illumination on the hero flower & central stem
-  if (uAwaken > 0.001) {
+  if (uLetterMode > 0.5) {
+    // Dim moody twilight botanical illumination rising smoothly with scroll progress
+    vec3 roseTint = vec3(0.847, 0.541, 0.608); // #D88A9B muted rose
+    if (role > 0.5 && role < 1.5) {
+      litCol = mix(litCol, vec3(0.957, 0.863, 0.796), 0.28 * uStamenReveal);
+    } else if (role < 0.5) {
+      litCol = mix(litCol * 0.86, mix(litCol, roseTint, 0.18), uBloomProgress);
+    }
+    float dimFactor = (0.32 + 0.68 * uBloomProgress) * clamp(uLetterVisibility, 0.0, 1.0);
+    litCol = mix(bgBase, litCol * uFlowerBrightness, dimFactor);
+    reveal *= clamp(uLetterVisibility, 0.0, 1.0);
+  } else if (uAwaken > 0.001) {
     vec3 champagne = vec3(1.0, 0.87, 0.80);
     vec3 goldenPink = vec3(1.0, 0.78, 0.72);
     if (partId < 0.5) {

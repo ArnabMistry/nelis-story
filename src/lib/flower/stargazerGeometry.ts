@@ -32,6 +32,7 @@ export interface StargazerBouquetBuffers {
   points: Float32Array;
   pointCount: number;
   solitaryPointCount: number;
+  heroWithStemPointCount: number;
   hairs: Float32Array;
   hairCount: number;
   solitaryHairCount: number;
@@ -717,6 +718,8 @@ export function generateStargazerBouquetBuffers(
     stemPoints
   );
 
+  const heroWithStemPointCount = pts.length / 15;
+
   for (let idx = 1; idx <= 3; idx++) {
     const f = flowers[idx];
     addStem(10 + idx, f.center, f.axis, sharedRoot, 0.029, stemPoints);
@@ -734,6 +737,7 @@ export function generateStargazerBouquetBuffers(
     points: new Float32Array(pts),
     pointCount: pts.length / 15,
     solitaryPointCount,
+    heroWithStemPointCount,
     hairs: new Float32Array(hair),
     hairCount: hair.length / 15,
     solitaryHairCount,
