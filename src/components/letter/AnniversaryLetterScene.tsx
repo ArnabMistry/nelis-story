@@ -34,12 +34,18 @@ export function AnniversaryLetterScene({
 }: AnniversaryLetterSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<ParticleEngine | null>(null);
+  const speedUpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastSpeedUpAtRef = useRef<number>(0);
   const sectionNodesRef = useRef<Record<string, HTMLElement | null>>({});
 
   const [letterMounted, setLetterMounted] = useState(false);
+  const [writingStarted, setWritingStarted] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
   const [progressiveReady, setProgressiveReady] = useState(false);
   const [revealSkipped, setRevealSkipped] = useState(false);
+  const [headCount, setHeadCount] = useState<number>(
+    ANIMATION_TIMING.initialWritingHeads
+  );
 
   const onFireworkStartRef = useRef(onFireworkStart);
   const onLetterEnteredRef = useRef(onLetterEntered);
@@ -243,6 +249,7 @@ export function AnniversaryLetterScene({
       }
 
       onLetterEnteredRef.current?.();
+      setWritingStarted(true);
 
       // 1. Title: "two months of us ♡"
       revealSectionAt(0, () => {
@@ -370,6 +377,28 @@ export function AnniversaryLetterScene({
     };
   }, [letterMounted, progressiveReady, reducedMotion, revealSkipped, sections]);
 
+  const isMaxHeads = headCount >= ANIMATION_TIMING.maxWritingHeads;
+
+  const handleSpeedUp = useCallback(() => {
+    if (allRevealed || isMaxHeads) return;
+    const now = performance.now();
+    if (now - lastSpeedUpAtRef.current < ANIMATION_TIMING.speedUpCooldownMs) {
+      return;
+    }
+
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    lastSpeedUpAtRef.current = now;
+    const rect = speedUpBtnRef.current?.getBoundingClientRect();
+    const origin: ScreenOrigin = rect
+      ? { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 }
+      : { x: window.innerWidth * 0.72, y: 36 };
+
+    const nextCount = engine.addWritingHeadsFromOrigin(origin);
+    setHeadCount(nextCount);
+  }, [allRevealed, isMaxHeads]);
+
   const handleSkipReveal = useCallback(() => {
     if (skippedRef.current) return;
     skippedRef.current = true;
@@ -405,10 +434,77 @@ export function AnniversaryLetterScene({
         aria-hidden="true"
       />
 
+      {/* Fixed understated safe-area micro-controls (always reachable while reading/scrolling) */}
+      {letterMounted && (writingStarted || allRevealed) && (
+        <nav
+          aria-label="Letter controls"
+          className="pointer-events-none fixed inset-x-0 top-0 z-40"
+          style={{
+            background:
+              "linear-gradient(to bottom, rgba(8, 8, 12, 0.84) 0%, rgba(8, 8, 12, 0.36) 65%, rgba(8, 8, 12, 0) 100%)",
+          }}
+        >
+          <div className="mx-auto flex w-full max-w-[38rem] items-center justify-end gap-2.5 px-5 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 sm:gap-3.5 sm:px-10">
+            {!allRevealed && (
+              <button
+                ref={speedUpBtnRef}
+                type="button"
+                onClick={handleSpeedUp}
+                disabled={isMaxHeads}
+                aria-disabled={isMaxHeads}
+                className={`pointer-events-auto min-h-[36px] px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] transition-opacity duration-500 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60 ${
+                  isMaxHeads
+                    ? "cursor-default text-[#A994A5]/30"
+                    : "cursor-pointer text-[#A994A5]/80 hover:text-[#F5EDE4] active:text-[#F4DCCB]"
+                }`}
+                aria-label="Add eight more handwriting light streams"
+              >
+                SPEED UP
+              </button>
+            )}
+
+            {!allRevealed && !reducedMotion && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="select-none font-sans text-[10px] text-[#A994A5]/35"
+                >
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSkipReveal}
+                  className="pointer-events-auto min-h-[36px] cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 transition-colors hover:text-[#F5EDE4] sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
+                  aria-label="Reveal full letter immediately"
+                >
+                  REVEAL LETTER
+                </button>
+              </>
+            )}
+
+            {!allRevealed && (
+              <span
+                aria-hidden="true"
+                className="select-none font-sans text-[10px] text-[#A994A5]/35"
+              >
+                ·
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onReplay}
+              className="pointer-events-auto min-h-[36px] cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 transition-colors hover:text-[#F5EDE4] sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
+            >
+              REPLAY
+            </button>
+          </div>
+        </nav>
+      )}
+
       {/* Scrollable midnight anniversary letter */}
       {letterMounted && (
         <main className="relative z-20 mx-auto flex w-full max-w-[38rem] flex-col px-6 pt-[clamp(4.75rem,20svh,9.5rem)] pb-[max(4.5rem,calc(env(safe-area-inset-bottom)+3rem))] sm:px-10">
-          {/* Metadata label + discreet skip reveal (only shown quietly once progressive paragraphs begin) */}
+          {/* Editorial letter dateline above the title */}
           <div className="mb-4 flex items-center justify-between gap-4">
             <span
               className="story-meta-label transition-opacity duration-700"
@@ -419,17 +515,6 @@ export function AnniversaryLetterScene({
             >
               {ANNIVERSARY_LETTER.metaLabel}
             </span>
-
-            {progressiveReady && !allRevealed && !reducedMotion && (
-              <button
-                type="button"
-                onClick={handleSkipReveal}
-                className="font-sans text-[10px] uppercase tracking-[0.2em] text-[#A994A5]/60 transition-colors hover:text-[#F5EDE4] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
-                aria-label="Reveal full letter immediately"
-              >
-                Reveal letter
-              </button>
-            )}
           </div>
 
           <article aria-label="Two-month anniversary letter">

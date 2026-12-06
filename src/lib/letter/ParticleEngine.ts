@@ -1,3 +1,4 @@
+import { ANIMATION_TIMING } from "@/config/animation";
 import type { ScreenOrigin } from "@/types/story";
 import {
   FireworkRaySystem,
@@ -112,6 +113,7 @@ export class ParticleEngine {
   private heads: WritingHead[];
   private trailers: TrailingParticle[];
   private trailerCursor = 0;
+  private isCompactDevice = false;
 
   /** Only active / freshly-settled section strokes live here; dissolved sections are pruned. */
   private inkSections = new Map<string, SectionInkOverlay>();
@@ -150,6 +152,12 @@ export class ParticleEngine {
 
     this.handleResize();
     this.scrollY = typeof window !== "undefined" ? window.scrollY : 0;
+    this.isCompactDevice =
+      typeof window !== "undefined" &&
+      (window.innerWidth < 520 ||
+        (typeof navigator !== "undefined" &&
+          typeof navigator.hardwareConcurrency === "number" &&
+          navigator.hardwareConcurrency <= 4));
 
     if (typeof window !== "undefined") {
       window.addEventListener("resize", this.handleResize, { passive: true });
@@ -199,6 +207,12 @@ export class ParticleEngine {
   }
 
   private emitTrailer: HeadTrailEmitter = (x, y, vx, vy, tone) => {
+    // Adaptively thin trailing motes as head count scales 8 -> 32 on mobile to preserve 60fps
+    const scaleFactor = this.heads.length > 16 ? 0.45 : this.heads.length > 8 ? 0.68 : 1;
+    if (this.isCompactDevice && Math.random() > scaleFactor) {
+      return;
+    }
+
     const slot = this.trailers[this.trailerCursor];
     this.trailerCursor = (this.trailerCursor + 1) % this.trailers.length;
     slot.active = true;
@@ -207,10 +221,55 @@ export class ParticleEngine {
     slot.vx = vx;
     slot.vy = vy;
     slot.age = 0;
-    slot.life = 0.28 + Math.random() * 0.24;
+    slot.life = (0.28 + Math.random() * 0.24) * (this.heads.length > 16 ? 0.8 : 1);
     slot.size = 0.8 + Math.random() * 0.85;
     slot.tone = tone;
   };
+
+  public getWritingHeadCount(): number {
+    return this.heads.length;
+  }
+
+  /**
+   * Summons exactly `ADDITIONAL_WRITING_HEADS` (8) new writing heads emerging from the
+   * exact viewport position of the SPEED UP control with a soft outward fan, up to MAX (32).
+   * Returns the updated active head count.
+   */
+  public addWritingHeadsFromOrigin(origin: ScreenOrigin): number {
+    if (this.destroyed) return this.heads.length;
+    if (this.heads.length >= ANIMATION_TIMING.maxWritingHeads) {
+      return this.heads.length;
+    }
+
+    const spawnCount = Math.min(
+      ANIMATION_TIMING.additionalWritingHeads,
+      ANIMATION_TIMING.maxWritingHeads - this.heads.length
+    );
+    const startId = this.heads.length;
+    const baseAngle = Math.PI * 0.56; // Gently down-left toward active letter reading zone
+    const fanSpan = Math.PI * 0.62;
+
+    for (let i = 0; i < spawnCount; i++) {
+      const id = startId + i;
+      const frac = spawnCount > 1 ? i / (spawnCount - 1) - 0.5 : 0;
+      const angle = baseAngle + frac * fanSpan;
+      const speed = 135 + (i % 3) * 28;
+      const tone: WritingTone = i % 3 === 0 ? "rose" : "champagne";
+
+      const head = new WritingHead(id, tone);
+      head.launchFromControl(
+        origin.x,
+        origin.y,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        tone
+      );
+      this.heads.push(head);
+    }
+
+    this.ensureLoop();
+    return this.heads.length;
+  }
 
   private createCommit = (
     sectionId: string,

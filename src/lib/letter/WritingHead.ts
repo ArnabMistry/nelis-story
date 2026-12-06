@@ -20,6 +20,7 @@ export interface StrokeDrawCommit {
 
 export type WritingHeadState =
   | "idle"
+  | "launching"
   | "gliding"
   | "waiting-delay"
   | "writing"
@@ -79,6 +80,11 @@ export class WritingHead {
   private glideElapsed = 0;
   private glideDuration = 0.25;
   private afterGlideState: "waiting-delay" | "writing" = "writing";
+
+  // Brief outward fan arc when newly spawned from SPEED UP control
+  private launchElapsed = 0;
+  private launchDuration = 0.22;
+  private pendingJoinCallback: (() => void) | null = null;
 
   private activeStrokeCommit: StrokeDrawCommit | null = null;
   private trailEmitAccum = 0;
@@ -164,13 +170,47 @@ export class WritingHead {
     }
   }
 
+  /**
+   * Emits this newly summoned writing head from the exact viewport center of SPEED UP
+   * with a gentle outward fan before invoking `onReadyToJoin()` to claim handwriting work.
+   */
+  public launchFromControl(
+    originX: number,
+    originY: number,
+    fanVx: number,
+    fanVy: number,
+    tone: WritingTone,
+    onReadyToJoin?: () => void
+  ): void {
+    this.task = null;
+    this.activeStrokeCommit = null;
+    this.x = originX;
+    this.y = originY;
+    this.vx = fanVx;
+    this.vy = fanVy;
+    this.tone = tone;
+    this.alpha = 0.95;
+    this.historyCount = 1;
+    this.historyX[0] = originX;
+    this.historyY[0] = originY;
+    this.launchElapsed = 0;
+    this.launchDuration = 0.2;
+    this.pendingJoinCallback = onReadyToJoin ?? null;
+    this.state = "launching";
+  }
+
   public isDone(): boolean {
+    return this.state === "idle" && this.task === null;
+  }
+
+  public isAvailable(): boolean {
     return this.state === "idle" && this.task === null;
   }
 
   public parkQuietly(): void {
     this.task = null;
     this.activeStrokeCommit = null;
+    this.pendingJoinCallback = null;
     this.state = "idle";
   }
 
@@ -243,6 +283,30 @@ export class WritingHead {
     }
 
     this.alpha = Math.min(1, this.alpha + dt * 5);
+
+    if (this.state === "launching") {
+      this.launchElapsed += dt;
+      const damp = Math.exp(-3.4 * dt);
+      this.vx *= damp;
+      this.vy = (this.vy + 110 * dt) * damp;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.pushHistory(this.x, this.y);
+
+      this.trailEmitAccum += dt;
+      if (this.trailEmitAccum >= 0.024) {
+        this.trailEmitAccum = 0;
+        emitTrailer(this.x, this.y, this.vx * 0.16, this.vy * 0.16, this.tone);
+      }
+
+      if (this.launchElapsed >= this.launchDuration) {
+        const join = this.pendingJoinCallback;
+        this.pendingJoinCallback = null;
+        this.state = "idle";
+        join?.();
+      }
+      return true;
+    }
 
     if (this.state === "gliding") {
       this.glideElapsed += dt;

@@ -69,6 +69,12 @@ export const ANIMATION_TIMING = {
   fireworkBaseAngleDeg: 24,
   fireworkAngleStepDeg: 45,
 
+  /** Expandable handwriting stream pool constants. */
+  initialWritingHeads: 8,
+  additionalWritingHeads: 8,
+  maxWritingHeads: 32,
+  speedUpCooldownMs: 420,
+
   /** Legacy / chapter typewriter cadence constants preserved for StorySequence. */
   baseCharIntervalMs: 44,
   commaPauseMs: 190,
