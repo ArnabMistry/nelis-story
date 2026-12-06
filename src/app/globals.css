@@ -9,6 +9,7 @@
   --text-dusty-mauve: #a994a5;
   --text-muted-warm: rgba(245, 237, 228, 0.68);
   --accent-petal: #e88ca5;
+  --champagne-light: #f4dccb;
 }
 
 @theme inline {
@@ -104,6 +105,43 @@ body {
   line-height: 1.45;
   letter-spacing: 0.025em;
   color: var(--text-muted-warm);
+}
+
+.letter-title-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.75rem, 6.2vw, 2.125rem);
+  font-weight: 400;
+  line-height: 1.24;
+  letter-spacing: 0.022em;
+  color: var(--text-ivory);
+}
+
+.letter-salutation-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.125rem, 4.3vw, 1.25rem);
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0.018em;
+  color: var(--text-ivory);
+}
+
+.letter-body-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.0625rem, 4.1vw, 1.1875rem);
+  font-weight: 400;
+  line-height: 1.72;
+  letter-spacing: 0.012em;
+  color: rgba(245, 237, 228, 0.92);
+}
+
+.letter-signoff-typography {
+  font-family: var(--font-story-serif), Georgia, "Times New Roman", serif;
+  font-size: clamp(1.125rem, 4.3vw, 1.25rem);
+  font-weight: 400;
+  line-height: 1.62;
+  letter-spacing: 0.018em;
+  color: var(--text-ivory);
 }
 
 @keyframes cursorBlink {

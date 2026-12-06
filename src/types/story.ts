@@ -34,7 +34,13 @@ export type OpeningState =
   | "bouquet-message"
   | "heart-ready"
   | "heart-journey"
+  | "firework"
   | "anniversary-letter";
+
+export interface ScreenOrigin {
+  x: number;
+  y: number;
+}
 
 export interface OpeningBeat {
   id: string;

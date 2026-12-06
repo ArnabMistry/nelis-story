@@ -4,19 +4,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { BOUQUET_MESSAGE } from "@/config/story";
 import { segmentGraphemes } from "@/lib/animation/typewriter";
-import type { BouquetMessageLineConfig } from "@/types/story";
+import type { BouquetMessageLineConfig, ScreenOrigin } from "@/types/story";
 import { HandDrawnHeart } from "./HandDrawnHeart";
 
 interface BouquetMessageOverlayProps {
   /** Begins the sequential 3-line light-writing reveal once the bouquet settles. */
   active: boolean;
-  /** Dissolves the message and heart smoothly during Scene 7 particle journey. */
+  /** Dissolves the message and heart smoothly as the spark launches skyward. */
   dissolving: boolean;
   reducedMotion: boolean;
   onAllLinesWritten?: () => void;
   onHeartReady?: () => void;
-  onHeartActivated?: () => void;
-  onJourneyComplete?: () => void;
+  onHeartActivated?: (origin: ScreenOrigin) => void;
 }
 
 interface LineGraphemeData {
@@ -37,6 +36,22 @@ interface WritingMote {
   crimson: boolean;
 }
 
+interface HeartFirefly {
+  baseAngle: number;
+  orbitRadiusX: number;
+  orbitRadiusY: number;
+  angularSpeed: number;
+  wanderPhase: number;
+  wanderFreq: number;
+  wanderAmpX: number;
+  wanderAmpY: number;
+  twinklePhase: number;
+  twinkleSpeed: number;
+  baseAlpha: number;
+  size: number;
+  tone: "rose" | "champagne" | "crimson";
+}
+
 function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
@@ -50,16 +65,38 @@ function easeInOutSine(x: number): number {
   return -(Math.cos(Math.PI * clamp01(x)) - 1) / 2;
 }
 
-function easeInOutCubic(x: number): number {
-  const t = clamp01(x);
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
 const LINE_VARIANT_CLASS: Record<BouquetMessageLineConfig["variant"], string> = {
   primary: "bouquet-line-primary text-[#F5EDE4]",
   body: "bouquet-line-body text-[#F5EDE4]/92",
   signature: "bouquet-line-signature text-[#F5EDE4]",
 };
+
+function createHeartFireflies(count: number): HeartFirefly[] {
+  const fireflies: HeartFirefly[] = [];
+  for (let i = 0; i < count; i++) {
+    const toneRoll = Math.random();
+    const tone: HeartFirefly["tone"] =
+      toneRoll < 0.48 ? "rose" : toneRoll < 0.84 ? "champagne" : "crimson";
+
+    fireflies.push({
+      baseAngle: (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.65,
+      orbitRadiusX: 16 + Math.random() * 28,
+      orbitRadiusY: 13 + Math.random() * 21,
+      angularSpeed:
+        (Math.random() < 0.45 ? 1 : -1) * (0.08 + Math.random() * 0.22),
+      wanderPhase: Math.random() * Math.PI * 2,
+      wanderFreq: 0.45 + Math.random() * 0.65,
+      wanderAmpX: 4 + Math.random() * 9,
+      wanderAmpY: 3 + Math.random() * 8,
+      twinklePhase: Math.random() * Math.PI * 2,
+      twinkleSpeed: 0.9 + Math.random() * 1.4,
+      baseAlpha: tone === "crimson" ? 0.34 : 0.28 + Math.random() * 0.22,
+      size: 0.95 + Math.random() * 1.05,
+      tone,
+    });
+  }
+  return fireflies;
+}
 
 export function BouquetMessageOverlay({
   active,
@@ -68,16 +105,16 @@ export function BouquetMessageOverlay({
   onAllLinesWritten,
   onHeartReady,
   onHeartActivated,
-  onJourneyComplete,
 }: BouquetMessageOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const heartAnchorRef = useRef<HTMLDivElement | null>(null);
   const spanRefs = useRef<Array<Array<HTMLSpanElement | null>>>([[], [], []]);
+
   const [showHeart, setShowHeart] = useState(false);
   const [heartActivated, setHeartActivated] = useState(false);
 
   const onAllLinesWrittenRef = useRef(onAllLinesWritten);
   const onHeartActivatedRef = useRef(onHeartActivated);
-  const onJourneyCompleteRef = useRef(onJourneyComplete);
 
   useEffect(() => {
     onAllLinesWrittenRef.current = onAllLinesWritten;
@@ -86,10 +123,6 @@ export function BouquetMessageOverlay({
   useEffect(() => {
     onHeartActivatedRef.current = onHeartActivated;
   }, [onHeartActivated]);
-
-  useEffect(() => {
-    onJourneyCompleteRef.current = onJourneyComplete;
-  }, [onJourneyComplete]);
 
   const parsedLines = useMemo<LineGraphemeData[]>(() => {
     return BOUQUET_MESSAGE.map((cfg) => {
@@ -104,29 +137,34 @@ export function BouquetMessageOverlay({
     });
   }, []);
 
-  // Journey state shared with the single 2D overlay animation loop
-  const journeyRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    elapsed: number;
-    completed: boolean;
+  // Ambient firefly state shared cleanly with the single 2D overlay loop
+  const ambientStateRef = useRef<{
+    enabled: boolean;
+    stopped: boolean;
+    opacity: number;
   }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    elapsed: 0,
-    completed: false,
+    enabled: false,
+    stopped: false,
+    opacity: 0,
   });
 
-  // Single 2D overlay canvas loop driving light-writing rays, particles, and Scene 7 heart journey
+  const wakeupLoopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (showHeart && !heartActivated && !reducedMotion) {
+      ambientStateRef.current.enabled = true;
+      ambientStateRef.current.stopped = false;
+      wakeupLoopRef.current?.();
+    }
+  }, [showHeart, heartActivated, reducedMotion]);
+
+  // Single 2D overlay canvas loop driving light-writing rays, writing motes, and pre-activation ambient heart fireflies
   useEffect(() => {
     if (!active) return;
 
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) {
-      // Fallback: reveal all text spans immediately if 2D canvas unavailable
       parsedLines.forEach((_, lineIdx) => {
         spanRefs.current[lineIdx]?.forEach((el) => {
           if (el) el.style.opacity = "1";
@@ -143,9 +181,18 @@ export function BouquetMessageOverlay({
     let width = window.innerWidth;
     let height = window.innerHeight;
 
-    // Cache grapheme viewport coordinates once per line start (zero per-frame DOM reads)
     type Coord = { x: number; y: number };
     const cachedLineCoords: Array<Coord[] | null> = [null, null, null];
+    let cachedHeartCenter: Coord | null = null;
+
+    const measureHeartCenter = (): Coord => {
+      const el = heartAnchorRef.current;
+      if (!el) {
+        return { x: width * 0.5, y: height * 0.84 };
+      }
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+    };
 
     const resizeCanvas = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -157,6 +204,7 @@ export function BouquetMessageOverlay({
       cachedLineCoords[0] = null;
       cachedLineCoords[1] = null;
       cachedLineCoords[2] = null;
+      cachedHeartCenter = null;
     };
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas);
@@ -171,7 +219,7 @@ export function BouquetMessageOverlay({
     };
 
     const motes: WritingMote[] = [];
-    const trailHistory: Array<{ x: number; y: number }> = [];
+    const fireflies = createHeartFireflies(12);
 
     let lineIndex = 0;
     let lineElapsed = 0;
@@ -179,18 +227,14 @@ export function BouquetMessageOverlay({
     let postPauseElapsed = 0;
     let allWritten = false;
     let heartTriggered = false;
+    let totalTime = 0;
     let rafId = 0;
     let lastNow = performance.now();
 
     const featherWidth = 7;
 
-    const spawnMote = (
-      x: number,
-      y: number,
-      crimson: boolean,
-      vxBias = 0
-    ) => {
-      if (motes.length >= 28) return;
+    const spawnMote = (x: number, y: number, crimson: boolean, vxBias = 0) => {
+      if (motes.length >= 26) return;
       motes.push({
         x: x + (Math.random() - 0.5) * 6,
         y: y + (Math.random() - 0.5) * 6,
@@ -204,9 +248,15 @@ export function BouquetMessageOverlay({
     };
 
     const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+
       const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
       const dtMs = dt * 1000;
+      totalTime += dt;
 
       ctx.clearRect(0, 0, width, height);
 
@@ -216,7 +266,6 @@ export function BouquetMessageOverlay({
         const total = current.graphemes.length;
 
         if (reducedMotion) {
-          // Gentle sequential fade without ray/particles
           lineElapsed += dtMs;
           const p = clamp01(lineElapsed / 450);
           const spans = spanRefs.current[lineIndex] || [];
@@ -256,19 +305,26 @@ export function BouquetMessageOverlay({
             el.style.opacity = op.toFixed(3);
           }
 
-          // Compute exact light nib coordinates along current line
           const coords = cachedLineCoords[lineIndex] || [];
           if (coords.length > 0 && rawP < 1) {
             const floatIdx = clamp01(easedP) * Math.max(0, coords.length - 1);
             const idx0 = Math.floor(floatIdx);
             const idx1 = Math.min(coords.length - 1, idx0 + 1);
             const frac = floatIdx - idx0;
-            const nibX = coords[idx0].x + (coords[idx1].x - coords[idx0].x) * frac;
-            const nibY = coords[idx0].y + (coords[idx1].y - coords[idx0].y) * frac;
+            const nibX =
+              coords[idx0].x + (coords[idx1].x - coords[idx0].x) * frac;
+            const nibY =
+              coords[idx0].y + (coords[idx1].y - coords[idx0].y) * frac;
 
             const rayAlpha = Math.sin(rawP * Math.PI);
-            // Soft warm champagne-pink writing ray (restrained, never harsh neon)
-            const grad = ctx.createRadialGradient(nibX, nibY, 0, nibX, nibY, 20);
+            const grad = ctx.createRadialGradient(
+              nibX,
+              nibY,
+              0,
+              nibX,
+              nibY,
+              20
+            );
             grad.addColorStop(0, `rgba(245, 237, 228, ${0.42 * rayAlpha})`);
             grad.addColorStop(0.42, `rgba(216, 138, 155, ${0.22 * rayAlpha})`);
             grad.addColorStop(1, "rgba(216, 138, 155, 0)");
@@ -277,8 +333,12 @@ export function BouquetMessageOverlay({
             ctx.arc(nibX, nibY, 20, 0, Math.PI * 2);
             ctx.fill();
 
-            // Delicate horizontal light streak
-            const streak = ctx.createLinearGradient(nibX - 18, nibY, nibX + 10, nibY);
+            const streak = ctx.createLinearGradient(
+              nibX - 18,
+              nibY,
+              nibX + 10,
+              nibY
+            );
             streak.addColorStop(0, "rgba(245, 237, 228, 0)");
             streak.addColorStop(0.65, `rgba(245, 237, 228, ${0.26 * rayAlpha})`);
             streak.addColorStop(1, "rgba(245, 237, 228, 0)");
@@ -323,73 +383,67 @@ export function BouquetMessageOverlay({
         }
       }
 
-      // 2. Scene 7 Crimson Particle Journey from Heart to Anniversary Letter destination
-      const j = journeyRef.current;
-      if (j.active && !j.completed) {
-        j.elapsed += dtMs;
-        const duration = reducedMotion ? 850 : ANIMATION_TIMING.heartJourneyMs;
-        const jp = clamp01(j.elapsed / duration);
-
-        if (!reducedMotion) {
-          const travel = easeInOutCubic(windowRange(jp, 0.14, 0.9));
-          const endX = width * 0.5;
-          const endY = height * 0.42;
-          const ctrlX = j.startX + Math.min(85, width * 0.16);
-          const ctrlY = (j.startY + endY) * 0.5 - 24;
-
-          const m = 1 - travel;
-          const px = m * m * j.startX + 2 * m * travel * ctrlX + travel * travel * endX;
-          const py = m * m * j.startY + 2 * m * travel * ctrlY + travel * travel * endY;
-
-          const emerge = smoothstep(0.06, 0.2, jp);
-          const arriveFade = 1 - smoothstep(0.84, 1.0, jp);
-          const emberAlpha = emerge * arriveFade;
-
-          if (emberAlpha > 0.01) {
-            trailHistory.push({ x: px, y: py });
-            if (trailHistory.length > 26) {
-              trailHistory.shift();
-            }
-
-            // Fine crimson glow trail
-            for (let ti = 0; ti < trailHistory.length; ti++) {
-              const pt = trailHistory[ti];
-              const ageFrac = (ti + 1) / trailHistory.length;
-              const tGrad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, 7 * ageFrac);
-              tGrad.addColorStop(
-                0,
-                `rgba(178, 31, 59, ${0.32 * ageFrac * emberAlpha})`
-              );
-              tGrad.addColorStop(1, "rgba(178, 31, 59, 0)");
-              ctx.fillStyle = tGrad;
-              ctx.beginPath();
-              ctx.arc(pt.x, pt.y, 7 * ageFrac, 0, Math.PI * 2);
-              ctx.fill();
-            }
-
-            // Luminous crimson core + soft rose outer glow
-            const coreGrad = ctx.createRadialGradient(px, py, 0, px, py, 16);
-            coreGrad.addColorStop(0, `rgba(245, 224, 228, ${0.75 * emberAlpha})`);
-            coreGrad.addColorStop(0.28, `rgba(178, 31, 59, ${0.85 * emberAlpha})`);
-            coreGrad.addColorStop(1, "rgba(178, 31, 59, 0)");
-            ctx.fillStyle = coreGrad;
-            ctx.beginPath();
-            ctx.arc(px, py, 16, 0, Math.PI * 2);
-            ctx.fill();
-
-            if (Math.random() < 0.5 && jp < 0.85) {
-              spawnMote(px, py, true, 0);
-            }
+      // 2. Ambient firefly particles floating delicately around the hand-drawn heart
+      const ambient = ambientStateRef.current;
+      if (ambient.enabled && !reducedMotion) {
+        if (ambient.stopped) {
+          ambient.opacity = Math.max(0, ambient.opacity - dt * 5.2);
+          if (ambient.opacity <= 0.005) {
+            ambient.enabled = false;
+            ambient.opacity = 0;
           }
+        } else {
+          ambient.opacity = Math.min(1, ambient.opacity + dt * 0.9);
         }
 
-        if (jp >= 1) {
-          j.completed = true;
-          onJourneyCompleteRef.current?.();
+        if (ambient.opacity > 0.005) {
+          if (!cachedHeartCenter) {
+            cachedHeartCenter = measureHeartCenter();
+          }
+
+          for (let i = 0; i < fireflies.length; i++) {
+            const f = fireflies[i];
+            const angle = f.baseAngle + totalTime * f.angularSpeed;
+            const wx =
+              Math.sin(totalTime * f.wanderFreq + f.wanderPhase) * f.wanderAmpX;
+            const wy =
+              Math.cos(totalTime * (f.wanderFreq * 0.83) + f.wanderPhase * 1.4) *
+              f.wanderAmpY;
+            const px =
+              cachedHeartCenter.x + Math.cos(angle) * f.orbitRadiusX + wx;
+            const py =
+              cachedHeartCenter.y + Math.sin(angle) * f.orbitRadiusY + wy;
+
+            const pulse =
+              0.38 + 0.62 * (0.5 + 0.5 * Math.sin(totalTime * f.twinkleSpeed + f.twinklePhase));
+            const alpha = f.baseAlpha * pulse * ambient.opacity;
+            if (alpha <= 0.01) continue;
+
+            const haloRadius = f.size * 3.4;
+            const g = ctx.createRadialGradient(px, py, 0, px, py, haloRadius);
+            if (f.tone === "champagne") {
+              g.addColorStop(0, `rgba(244, 220, 203, ${alpha * 0.95})`);
+              g.addColorStop(0.42, `rgba(244, 220, 203, ${alpha * 0.35})`);
+              g.addColorStop(1, "rgba(244, 220, 203, 0)");
+            } else if (f.tone === "crimson") {
+              g.addColorStop(0, `rgba(216, 138, 155, ${alpha * 0.72})`);
+              g.addColorStop(0.45, `rgba(178, 31, 59, ${alpha * 0.62})`);
+              g.addColorStop(1, "rgba(178, 31, 59, 0)");
+            } else {
+              g.addColorStop(0, `rgba(245, 237, 228, ${alpha * 0.75})`);
+              g.addColorStop(0.42, `rgba(216, 138, 155, ${alpha * 0.5})`);
+              g.addColorStop(1, "rgba(216, 138, 155, 0)");
+            }
+
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(px, py, haloRadius, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
 
-      // 3. Update & render drifting writing/journey motes
+      // 3. Update & render drifting writing motes
       for (let i = motes.length - 1; i >= 0; i--) {
         const m = motes[i];
         m.age += dt;
@@ -402,7 +456,14 @@ export function BouquetMessageOverlay({
         const lifeNorm = m.age / m.life;
         const alpha = Math.sin(lifeNorm * Math.PI) * 0.55;
 
-        const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.size * 2.8);
+        const g = ctx.createRadialGradient(
+          m.x,
+          m.y,
+          0,
+          m.x,
+          m.y,
+          m.size * 2.8
+        );
         if (m.crimson) {
           g.addColorStop(0, `rgba(216, 138, 155, ${alpha})`);
           g.addColorStop(0.45, `rgba(178, 31, 59, ${alpha * 0.8})`);
@@ -418,9 +479,10 @@ export function BouquetMessageOverlay({
         ctx.fill();
       }
 
-      // Keep RAF alive while writing, motes are still fading, or journey is running
       const shouldContinue =
-        !allWritten || motes.length > 0 || (j.active && !j.completed);
+        !allWritten ||
+        motes.length > 0 ||
+        (ambient.enabled && !reducedMotion);
 
       if (shouldContinue) {
         rafId = window.requestAnimationFrame(tick);
@@ -430,38 +492,39 @@ export function BouquetMessageOverlay({
     };
 
     const ensureLoop = () => {
-      if (!rafId) {
+      if (!rafId && !document.hidden) {
         lastNow = performance.now();
         rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    // Expose wakeup hook for heart activation after initial writing loop rests
-    journeyWakeupRef.current = ensureLoop;
+    const handleVisibilityChange = () => {
+      if (document.hidden && rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else if (!document.hidden) {
+        ensureLoop();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    wakeupLoopRef.current = ensureLoop;
     ensureLoop();
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      journeyWakeupRef.current = null;
+      wakeupLoopRef.current = null;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("resize", resizeCanvas);
     };
   }, [active, parsedLines, reducedMotion]);
 
-  const journeyWakeupRef = useRef<(() => void) | null>(null);
-
   const handleHeartActivate = useCallback(
-    (origin: { x: number; y: number }) => {
+    (origin: ScreenOrigin) => {
       if (heartActivated) return;
       setHeartActivated(true);
-      journeyRef.current = {
-        active: true,
-        startX: origin.x,
-        startY: origin.y,
-        elapsed: 0,
-        completed: false,
-      };
-      onHeartActivatedRef.current?.();
-      journeyWakeupRef.current?.();
+      ambientStateRef.current.stopped = true;
+      onHeartActivatedRef.current?.(origin);
     },
     [heartActivated]
   );
@@ -483,7 +546,7 @@ export function BouquetMessageOverlay({
         style={{
           opacity: dissolving ? 0 : 1,
           transition: `opacity ${
-            reducedMotion ? 500 : ANIMATION_TIMING.sceneDissolveMs
+            reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
           }ms cubic-bezier(0.22, 1, 0.36, 1)`,
         }}
       >
@@ -521,7 +584,10 @@ export function BouquetMessageOverlay({
           ))}
         </div>
 
-        <div className="pointer-events-auto mt-0.5 flex items-center justify-center">
+        <div
+          ref={heartAnchorRef}
+          className="pointer-events-auto mt-0.5 flex items-center justify-center"
+        >
           <HandDrawnHeart
             visible={showHeart}
             activated={heartActivated}
@@ -533,9 +599,4 @@ export function BouquetMessageOverlay({
       </div>
     </>
   );
-}
-
-function windowRange(t: number, start: number, end: number): number {
-  if (end <= start) return t >= end ? 1 : 0;
-  return clamp01((t - start) / (end - start));
 }
