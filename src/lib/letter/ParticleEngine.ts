@@ -697,16 +697,19 @@ export class ParticleEngine {
     scale: number
   ): void {
     const c = PALETTE[tone];
+    const highConcurrency = this.heads.length > 16;
+    const step = highConcurrency && this.isCompactDevice ? 2 : 1;
 
     // Luminous continuous-looking ribbon trail behind the moving tip
     if (hCount > 1) {
-      for (let i = 1; i < hCount; i++) {
-        const x0 = hx[i - 1];
-        const y0 = hy[i - 1];
+      for (let i = step; i < hCount; i += step) {
+        const prevIdx = Math.max(0, i - step);
+        const x0 = hx[prevIdx];
+        const y0 = hy[prevIdx];
         const x1 = hx[i];
         const y1 = hy[i];
         const frac = 1 - i / hCount;
-        const segAlpha = alpha * frac * frac * 0.65;
+        const segAlpha = alpha * frac * frac * (highConcurrency ? 0.56 : 0.65);
         if (segAlpha <= 0.01) continue;
 
         ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${segAlpha * 0.72})`;
@@ -716,17 +719,32 @@ export class ParticleEngine {
         ctx.lineTo(x1, y1);
         ctx.stroke();
 
-        ctx.strokeStyle = `rgba(255, 248, 240, ${segAlpha * 0.45})`;
-        ctx.lineWidth = Math.max(0.45, 1.1 * frac * scale);
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.stroke();
+        if (!highConcurrency || !this.isCompactDevice) {
+          ctx.strokeStyle = `rgba(255, 248, 240, ${segAlpha * 0.45})`;
+          ctx.lineWidth = Math.max(0.45, 1.1 * frac * scale);
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
       }
     }
 
-    // Bright moving pen tip halo + core point
+    // Use lightweight concentric fills when >16 heads run on compact phones to eliminate gradient allocations
     const glowR = 9.5 * scale;
+    if (highConcurrency && this.isCompactDevice) {
+      ctx.fillStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${0.24 * alpha})`;
+      ctx.beginPath();
+      ctx.arc(x, y, glowR * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(255, 251, 246, ${0.92 * alpha})`;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.0 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
     const tipGrad = ctx.createRadialGradient(x, y, 0, x, y, glowR);
     tipGrad.addColorStop(0, `rgba(255, 251, 246, ${0.98 * alpha})`);
     tipGrad.addColorStop(0.28, `rgba(${c.r}, ${c.g}, ${c.b}, ${0.72 * alpha})`);
