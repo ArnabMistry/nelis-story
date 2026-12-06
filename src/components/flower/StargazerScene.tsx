@@ -601,8 +601,10 @@ export function StargazerScene({
         if (input.keyboardTriggerCount !== seenKeyboardTrigger) {
           seenKeyboardTrigger = input.keyboardTriggerCount;
           if (awaitingAwakeningRef.current && !energyTransferLocked) {
-            touchNdcX = 0.22;
-            touchNdcY = -0.32;
+            const aspNow = targetCanvas.width / Math.max(1, targetCanvas.height);
+            const focalNow = Math.min(6 / 1.72, (6 * aspNow) / 1.52);
+            touchNdcX = (0.56 * focalNow) / Math.max(0.2, aspNow) / 6;
+            touchNdcY = (-0.96 * focalNow) / 6;
             holdProgress = 1;
             touchAlpha = 1;
             streamFade = 1;
@@ -887,21 +889,25 @@ export function StargazerScene({
           context.drawArrays(context.LINES, 0, hairDrawCount);
         }
 
-        // Compute one-time demo particle/ring parameters
-        let demoPosX = 0;
-        let demoPosY = 0;
+        // Compute one-time demo particle/ring parameters anchored to the rendered flower
+        const flowerCenterNdcX = (panX * focal) / Math.max(0.2, asp) / 6;
+        const flowerCenterNdcY = (panY * focal) / 6;
+
+        let demoPosX = flowerCenterNdcX;
+        let demoPosY = flowerCenterNdcY;
         let demoParticleAlpha = 0;
         let demoRingAlpha = 0;
         let demoFill = 0;
 
         if (demoStarted && !demoFinished && demoDismissFade > 0.01) {
           const dp = clamp01(demoElapsed / ANIMATION_TIMING.invitationDemoMs);
-          const targetX = asp < 0.75 ? 0.24 : 0.18;
-          const targetY = asp < 0.75 ? -0.32 : -0.34;
+          // Place in the open lower-right cove just outside the flower's petals
+          const offsetX = (0.56 * focal) / Math.max(0.2, asp) / 6;
+          const offsetY = (-0.96 * focal) / 6;
           const drift = easeInOutCubic(windowRange(dp, 0.0, 0.34));
-          const arcLift = Math.sin(drift * Math.PI) * 0.08;
-          demoPosX = targetX * drift + arcLift;
-          demoPosY = targetY * drift;
+          const arcLift = Math.sin(drift * Math.PI) * (0.045 / Math.max(0.45, asp));
+          demoPosX = flowerCenterNdcX + offsetX * drift + arcLift;
+          demoPosY = flowerCenterNdcY + offsetY * drift;
 
           const emergeFade = easeOutCubic(windowRange(dp, 0.0, 0.12));
           const endFade = 1 - easeOutCubic(windowRange(dp, 0.82, 1.0));
@@ -913,9 +919,6 @@ export function StargazerScene({
         }
 
         // Render pollen, invitation demo, touch ripple/glow, and curved energy stream in same WebGL context
-        const flowerCenterNdcX = (panX * focal) / Math.max(0.2, asp) / 6;
-        const flowerCenterNdcY = (panY * focal) / 6;
-
         awakeningRenderer?.render({
           aspect: asp,
           dpr,

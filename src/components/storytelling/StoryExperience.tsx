@@ -31,6 +31,9 @@ const StargazerScene = dynamic(
 
 type BeatPhase = "typing" | "holding" | "dissolving" | "fading" | "dark";
 
+const MICRO_ACTION_BUTTON_CLASS =
+  "pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[10px] tracking-[0.24em] uppercase text-[#f5ede4]/38 transition-opacity duration-700 hover:text-[#f5ede4]/80 active:text-[#f5ede4]/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full";
+
 const SCENE_BEATS: Record<
   "sentence-01" | "sentence-02" | "sentence-03" | "name-reveal",
   OpeningBeat
@@ -414,6 +417,39 @@ export function StoryExperience() {
     [awaitingAwakening, flowerReady]
   );
 
+  const handleSkipOpening = useCallback(() => {
+    const stillInTextSequence =
+      state === "opening" ||
+      state === "sentence-01" ||
+      state === "sentence-02" ||
+      state === "sentence-03" ||
+      state === "name-reveal" ||
+      state === "name-retention";
+
+    if (!stillInTextSequence) {
+      return;
+    }
+
+    pointerInputRef.current = {
+      isHolding: false,
+      clientX: 0,
+      clientY: 0,
+      keyboardTriggerCount: 0,
+    };
+    setState("flower-intro");
+    setRevealedCount(0);
+    setBeatPhase("dark");
+    setGlowVisible(false);
+    setFlowerReady(false);
+    setAwaitingAwakening(true);
+    setShowInvitationLine(false);
+    setHasInteractedWithFlower(false);
+    setIsCharging(false);
+    setFlowerTargetMode("single");
+    setFlowerInteractionState("single");
+    setShowReplay(false);
+  }, [state]);
+
   const handleReplay = useCallback(() => {
     pointerInputRef.current = {
       isHolding: false,
@@ -514,6 +550,24 @@ export function StoryExperience() {
                   dissolveMs={ANIMATION_TIMING.nameRetentionDissolveMs}
                 />
               )}
+          </div>
+
+          {/* Discreet Skip control matching Replay styling during Stage 1 text sequence */}
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <button
+              type="button"
+              onClick={handleSkipOpening}
+              disabled={state === "opening"}
+              tabIndex={state !== "opening" ? 0 : -1}
+              className={`${MICRO_ACTION_BUTTON_CLASS} ${
+                state !== "opening"
+                  ? "opacity-100"
+                  : "opacity-0 pointer-events-none"
+              }`}
+              aria-label="Skip opening text sequence"
+            >
+              Skip
+            </button>
           </div>
         </section>
       )}
@@ -635,7 +689,7 @@ export function StoryExperience() {
               type="button"
               onClick={handleReplay}
               tabIndex={showReplay ? 0 : -1}
-              className={`pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[10px] tracking-[0.24em] uppercase text-[#f5ede4]/38 transition-opacity duration-700 hover:text-[#f5ede4]/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full ${
+              className={`${MICRO_ACTION_BUTTON_CLASS} ${
                 showReplay ? "opacity-100" : "opacity-0 pointer-events-none"
               }`}
               aria-label="Replay opening experience"
