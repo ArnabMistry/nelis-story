@@ -118,14 +118,14 @@ export class FireworkRaySystem {
       this.flashState = {
         x: this.apexX,
         y: this.apexY,
-        radius: 74,
+        radius: 48,
         alpha: 0,
       };
       this.ringState = {
         x: this.apexX,
         y: this.apexY,
         radius: 8,
-        maxRadius: Math.min(width, height) * 0.22,
+        maxRadius: Math.min(width, height) * 0.18,
         alpha: 0,
       };
 
@@ -133,26 +133,29 @@ export class FireworkRaySystem {
       this.timeline = tl;
 
       tl.to(this.flashState, {
-        alpha: 0.4,
-        duration: 0.28,
+        alpha: 0.32,
+        duration: 0.22,
         ease: "power2.out",
       })
         .to(
           this.ringState,
           {
             radius: this.ringState.maxRadius,
-            alpha: 0.26,
-            duration: 0.45,
+            alpha: 0.22,
+            duration: 0.34,
             ease: "power2.out",
           },
           "<"
         )
-        .call(() => callbacks.onExplosionStart?.(), [], 0.12)
-        .call(() => callbacks.onPeakHandoff?.([]), [], 0.36)
+        .call(() => callbacks.onExplosionStart?.(), [], 0.1)
         .to([this.flashState, this.ringState], {
           alpha: 0,
-          duration: 0.4,
+          duration: 0.24,
           ease: "power2.inOut",
+        })
+        .call(() => {
+          this.clearAllVisuals();
+          callbacks.onPeakHandoff?.([]);
         });
       return;
     }
@@ -228,8 +231,8 @@ export class FireworkRaySystem {
       this.flashState,
       {
         alpha: 0,
-        radius: Math.min(width, height) * 0.32,
-        duration: 0.58,
+        radius: Math.min(78, Math.min(width, height) * 0.16),
+        duration: 0.28,
         ease: "power3.out",
       },
       ">0"
@@ -239,7 +242,7 @@ export class FireworkRaySystem {
       this.ringState,
       {
         radius: this.ringState.maxRadius,
-        duration: Math.max(0.65, rayExpandSec * 0.95),
+        duration: Math.max(0.55, rayExpandSec * 0.78),
         ease: "power2.out",
       },
       "<"
@@ -249,13 +252,13 @@ export class FireworkRaySystem {
       this.ringState,
       {
         alpha: 0,
-        duration: 0.48,
+        duration: 0.38,
         ease: "power2.in",
       },
-      "<0.24"
+      "<0.18"
     );
 
-    // Peak radial reach -> seamlessly turn all 8 streams into writing heads
+    // Peak radial reach -> clear firework flash/ring cleanly and hand all 8 streams to writing heads
     tl.call(
       () => {
         const snapshots: RaySnapshot[] = this.rays.map((ray) => ({
@@ -268,12 +271,11 @@ export class FireworkRaySystem {
           historyY: new Float32Array(ray.historyY),
           historyCount: ray.historyCount,
         }));
-        this.raysActive = false;
-        this.rays = [];
+        this.clearAllVisuals();
         callbacks.onPeakHandoff?.(snapshots);
       },
       [],
-      `>${Math.max(0.2, rayExpandSec - 0.58)}`
+      `>${Math.max(0.24, rayExpandSec - 0.52)}`
     );
   }
 
@@ -288,8 +290,8 @@ export class FireworkRaySystem {
     this.flashState = {
       x: ox,
       y: oy,
-      radius: 44,
-      alpha: 0.92,
+      radius: 26,
+      alpha: 0.68,
     };
 
     this.ringState = {
@@ -406,13 +408,18 @@ export class FireworkRaySystem {
     this.timeline?.resume();
   }
 
-  public stop(): void {
-    this.timeline?.kill();
-    this.timeline = null;
+  public clearAllVisuals(): void {
     this.raysActive = false;
     this.rays = [];
     this.sparkState.alpha = 0;
+    this.sparkHistory.length = 0;
     this.flashState.alpha = 0;
     this.ringState.alpha = 0;
+  }
+
+  public stop(): void {
+    this.timeline?.kill();
+    this.timeline = null;
+    this.clearAllVisuals();
   }
 }

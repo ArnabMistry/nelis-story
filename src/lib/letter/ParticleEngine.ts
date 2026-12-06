@@ -281,9 +281,13 @@ export class ParticleEngine {
    */
   public writeSectionWithEightHeads(request: SectionWriteRequest): void {
     if (this.destroyed || this.reducedMotion) {
+      this.raySystem.clearAllVisuals();
       request.onWritingComplete();
       return;
     }
+
+    // Ensure expired firework flash/rings cannot linger once handwriting begins
+    this.raySystem.clearAllVisuals();
 
     const { compiled, targetDurationMs, holdBeforeSettleMs, isTitleOrHero } =
       request;
@@ -380,6 +384,9 @@ export class ParticleEngine {
     this.lastNow = now;
 
     const ctx = this.ctx;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
     ctx.clearRect(0, 0, this.width, this.height);
 
     // 1. Update Phase 1 & 2 (spark + 8 radial rays)
@@ -498,6 +505,9 @@ export class ParticleEngine {
     ) {
       this.rafId = window.requestAnimationFrame(this.tick);
     } else {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, this.width, this.height);
       this.rafId = 0;
     }
   };
@@ -541,13 +551,13 @@ export class ParticleEngine {
       ctx.fill();
     }
 
-    // Central flash
+    // Central flash (brief subtle champagne burst, never a bright lingering white spot)
     if (this.raySystem.flashState.alpha > 0.005) {
       const { x, y, radius, alpha } = this.raySystem.flashState;
       const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
-      g.addColorStop(0, `rgba(255, 250, 246, ${0.9 * alpha})`);
-      g.addColorStop(0.28, `rgba(244, 220, 203, ${0.52 * alpha})`);
-      g.addColorStop(0.6, `rgba(216, 138, 155, ${0.2 * alpha})`);
+      g.addColorStop(0, `rgba(244, 220, 203, ${0.72 * alpha})`);
+      g.addColorStop(0.35, `rgba(216, 138, 155, ${0.38 * alpha})`);
+      g.addColorStop(0.7, `rgba(178, 31, 59, ${0.14 * alpha})`);
       g.addColorStop(1, "rgba(178, 31, 59, 0)");
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -716,6 +726,9 @@ export class ParticleEngine {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    this.ctx.globalCompositeOperation = "source-over";
+    this.ctx.globalAlpha = 1;
+    this.ctx.clearRect(0, 0, this.width, this.height);
     if (typeof window !== "undefined") {
       window.removeEventListener("resize", this.handleResize);
       window.removeEventListener("scroll", this.handleScroll);
