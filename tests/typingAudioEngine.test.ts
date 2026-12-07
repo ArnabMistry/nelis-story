@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   TypingAudioEngine,
   type AudioBufferLike,
@@ -58,7 +60,8 @@ class MockBuffer implements AudioBufferLike {
     }
   }
 
-  getChannelData(): Float32Array {
+  getChannelData(channel = 0): Float32Array {
+    void channel;
     return this.channel;
   }
 }
@@ -809,5 +812,260 @@ test("stale queued typing requests expire instead of bursting and sound preferen
     assert.equal(readStoredSoundEnabled(), true);
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
+test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, enforce <=5s bouquet cap, and clean up nodes", async () => {
+  const fetchCounts = new Map<string, number>();
+  const mockCtx = new MockAudioContext(true);
+  mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
+    if (data.byteLength === 4096) {
+      // Simulate 42.6s raw buffer to verify defense-in-depth <=5s playback duration cap
+      return new MockBuffer(Math.round(44100 * 42.6), 44100, 0.25);
+    }
+    if (data.byteLength === 1536) {
+      // Burst buffer with ~20ms leading silence before transient
+      const buf = new MockBuffer(Math.round(44100 * 1.44), 44100, 0);
+      const ch = buf.getChannelData(0);
+      ch[Math.round(44100 * 0.02)] = 0.25;
+      return buf;
+    }
+    if (data.byteLength === 1280) {
+      return new MockBuffer(Math.round(44100 * 1.33), 44100, 0.25);
+    }
+    if (data.byteLength > 1000) {
+      return new MockBuffer(44100 * 5, 44100, 0.25);
+    }
+    return new MockBuffer(8820, 44100, 0.3);
+  };
+
+  const countingFetch = async (url: string) => {
+    fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+    const size = url.includes("bouquet-message-reveal")
+      ? 4096
+      : url.includes("heart-firework-burst")
+        ? 1536
+        : url.includes("heart-firework-launch")
+          ? 1280
+          : url.includes("energy-transfer")
+            ? 2048
+            : 256;
+    return {
+      ok: true,
+      async arrayBuffer() {
+        return new ArrayBuffer(size);
+      },
+    };
+  };
+
+  const diag: AudioDiagnosticEntry[] = [];
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => mockCtx,
+    fetchImpl: countingFetch,
+  });
+
+  await engine.unlockSyncFromGesture({ eventId: 1, isTrusted: true });
+  engine.preloadSfxCues(["bouquet-reveal", "heart-launch", "heart-burst"]);
+  await flushMicrotasks();
+
+  // 1. Bouquet message reveal plays once with <= 5s duration cap (never plays full 42.6s)
+  engine.playSfxCue("bouquet-reveal", { dedupKey: "run-0" });
+  engine.playSfxCue("bouquet-reveal", { dedupKey: "run-0" }); // StrictMode/duplicate prevented
+  const bouquetSources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.duration ?? 0) > 40
+  );
+  assert.equal(bouquetSources.length, 1);
+  assert.ok((bouquetSources[0].startedCalls[0]?.duration ?? 99) <= 5.0);
+  bouquetSources[0].onended?.();
+  assert.ok(
+    diag.some(
+      (d) =>
+        d.assetName === "bouquet-message-reveal.mp3" &&
+        d.sourceLifecycle === "ended"
+    )
+  );
+
+  // 2. Heart activation triggers launch exactly once and deduplicates double-click
+  engine.stopSfxCue("bouquet-reveal");
+  engine.playSfxCue("heart-launch", {
+    triggerSource: "pointer",
+    isTrusted: true,
+    dedupKey: "run-0",
+  });
+  engine.playSfxCue("heart-launch", {
+    triggerSource: "pointer",
+    isTrusted: true,
+    dedupKey: "run-0",
+  });
+  const launchSources = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 1.33) < 0.02
+  );
+  assert.equal(launchSources.length, 1);
+
+  // 3. Firework burst aligns onset past ~20ms encoder padding and plays once
+  engine.playSfxCue("heart-burst", {
+    triggerSource: "lifecycle",
+    dedupKey: "run-0",
+  });
+  const burstSources = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 1.44) < 0.02
+  );
+  assert.equal(burstSources.length, 1);
+  assert.ok((burstSources[0].startedCalls[0]?.offset ?? 0) >= 0.015);
+  assert.ok((burstSources[0].startedCalls[0]?.offset ?? 0) <= 0.032);
+
+  // 4. Replay stops lingering voices, allows fresh run-1 cues, and NEVER re-fetches cached SFX URLs
+  engine.resetForReplay();
+  assert.equal(launchSources[0].stoppedCalls.length, 1);
+  assert.equal(burstSources[0].stoppedCalls.length, 1);
+  engine.preloadSfxCues(["bouquet-reveal", "heart-launch", "heart-burst"]);
+  await flushMicrotasks();
+
+  assert.equal(fetchCounts.get("/audio/sfx/bouquet-message-reveal.mp3"), 1);
+  assert.equal(fetchCounts.get("/audio/sfx/heart-firework-launch.mp3"), 1);
+  assert.equal(fetchCounts.get("/audio/sfx/heart-firework-burst.mp3"), 1);
+
+  engine.playSfxCue("bouquet-reveal", { dedupKey: "run-1" });
+  const bouquetAfterReplay = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.duration ?? 0) > 40
+  );
+  assert.equal(bouquetAfterReplay.length, 2);
+
+  engine.dispose();
+});
+
+test("cinematic SFX cues honor mute/unmute, stop immediately on visibility/mute, and flush non-stale cues on resume", async () => {
+  const mockCtx = new MockAudioContext(false);
+  mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
+    if (data.byteLength === 4096) {
+      return new MockBuffer(Math.round(44100 * 4.39), 44100, 0.25);
+    }
+    if (data.byteLength === 1536) {
+      return new MockBuffer(Math.round(44100 * 1.44), 44100, 0.25);
+    }
+    if (data.byteLength === 1280) {
+      return new MockBuffer(Math.round(44100 * 1.33), 44100, 0.25);
+    }
+    return new MockBuffer(8820, 44100, 0.3);
+  };
+
+  const cinematicFetch = async (url: string) => ({
+    ok: true,
+    async arrayBuffer() {
+      const len = url.includes("bouquet-message-reveal")
+        ? 4096
+        : url.includes("heart-firework-burst")
+          ? 1536
+          : url.includes("heart-firework-launch")
+            ? 1280
+            : 256;
+      return new ArrayBuffer(len);
+    },
+  });
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: false,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: cinematicFetch,
+  });
+
+  // When muted, NO cinematic SFX may queue or play
+  engine.playSfxCue("bouquet-reveal", { dedupKey: "muted-run" });
+  engine.playSfxCue("heart-launch", { dedupKey: "muted-run" });
+  engine.playSfxCue("heart-burst", { dedupKey: "muted-run" });
+  await flushMicrotasks();
+  assert.equal(mockCtx.sources.length, 0);
+
+  // Unmute via gesture unlocks and permits subsequent cues
+  const unmutePromise = engine.setEnabledFromGesture(true, {
+    eventId: 10,
+    isTrusted: true,
+  });
+  mockCtx.resolveResume();
+  await unmutePromise;
+  engine.preloadSfxCues(["bouquet-reveal", "heart-launch", "heart-burst"]);
+  await flushMicrotasks();
+
+  engine.playSfxCue("bouquet-reveal", { dedupKey: "unmuted-run" });
+  const activeBouquet = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 4.39) < 0.02
+  );
+  assert.equal(activeBouquet.length, 1);
+  assert.equal(engine.getMasterGainValue(), 1);
+
+  // Muting mid-playback stops active SFX immediately and zeros master gain
+  await engine.setEnabledFromGesture(false, { eventId: 11, isTrusted: true });
+  assert.equal(activeBouquet[0].stoppedCalls.length, 1);
+  assert.equal(engine.getMasterGainValue(), 0);
+
+  // Unmute & simulate context recovery (suspended -> running) flushing queued heart-launch
+  const unmuteAgain = engine.setEnabledFromGesture(true, {
+    eventId: 12,
+    isTrusted: true,
+  });
+  mockCtx.resolveResume();
+  await unmuteAgain;
+
+  mockCtx.emitStateChange("suspended");
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  engine.playSfxCue("heart-launch", {
+    triggerSource: "pointer",
+    isTrusted: true,
+    dedupKey: "recover-run",
+  });
+  const unlockRecover = engine.unlockSyncFromGesture({
+    eventId: 13,
+    isTrusted: true,
+  });
+  mockCtx.resolveResume();
+  await unlockRecover;
+  await flushMicrotasks();
+
+  const recoveredLaunches = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 1.33) < 0.02
+  );
+  assert.equal(recoveredLaunches.length, 1);
+
+  // Going background stops active SFX cleanly without leaving dangling sources
+  engine.handleVisibilityChange(true);
+  assert.equal(recoveredLaunches[0].stoppedCalls.length, 1);
+
+  engine.dispose();
+});
+
+test("optimized SFX assets exist as valid compact MP3s in public/audio/sfx with originals preserved", () => {
+  const repoRoot = process.cwd();
+  const expectedFiles = [
+    "bouquet-message-reveal.mp3",
+    "heart-firework-launch.mp3",
+    "heart-firework-burst.mp3",
+  ];
+
+  for (const name of expectedFiles) {
+    const publicPath = path.join(repoRoot, "public", "audio", "sfx", name);
+    const origPath = path.join(repoRoot, "assets", "audio-originals", name);
+
+    assert.equal(fs.existsSync(publicPath), true, `${name} must exist in public/audio/sfx`);
+    assert.equal(fs.existsSync(origPath), true, `${name} original must be preserved in assets/audio-originals`);
+
+    const stat = fs.statSync(publicPath);
+    assert.ok(stat.size > 10_000, `${name} should not be empty (${stat.size}B)`);
+    assert.ok(stat.size < 120_000, `${name} should remain optimized and compact (${stat.size}B)`);
+
+    // Must not start with RIFF WAV header in public/audio/sfx
+    const header = fs.readFileSync(publicPath).subarray(0, 4).toString("ascii");
+    assert.notEqual(header, "RIFF", `${name} in public/audio/sfx must be MP3, not RIFF WAV`);
   }
 });
