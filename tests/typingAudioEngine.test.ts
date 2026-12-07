@@ -5,9 +5,14 @@ import {
   type AudioBufferLike,
   type AudioBufferSourceNodeLike,
   type AudioContextLike,
+  type AudioDiagnosticEntry,
   type AudioParamLike,
   type GainNodeLike,
 } from "../src/lib/audio/typingAudioEngine";
+import {
+  readStoredSoundEnabled,
+  writeStoredSoundEnabled,
+} from "../src/lib/audio/useSoundPreference";
 import { findSafeNonInteractiveTarget } from "../src/lib/interaction/useAutomaticMockTouches";
 
 function createFakeAudioParam(initial = 1): AudioParamLike & {
@@ -187,8 +192,8 @@ function createMockFetch() {
   });
 }
 
-async function flushMicrotasks() {
-  for (let i = 0; i < 6; i++) {
+async function flushMicrotasks(ticks = 12) {
+  for (let i = 0; i < ticks; i++) {
     await Promise.resolve();
   }
 }
@@ -501,4 +506,308 @@ test("findSafeNonInteractiveTarget redirects interactive button hits to a safe c
   assert.equal(findSafeNonInteractiveTarget(buttonEl, fakeDoc), safeSection);
   assert.equal(findSafeNonInteractiveTarget(paragraphEl, fakeDoc), paragraphEl);
   assert.equal(findSafeNonInteractiveTarget(null, fakeDoc), body);
+});
+
+test("repeated playKeyPress calls create fresh AudioBufferSourceNodes and clean up onended", async () => {
+  const mockCtx = new MockAudioContext(true);
+  const diag: AudioDiagnosticEntry[] = [];
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    minIntervalMs: 0,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => mockCtx,
+    fetchImpl: createMockFetch(),
+  });
+
+  await engine.unlockSyncFromGesture({
+    eventId: 1,
+    eventType: "pointerdown",
+    pointerType: "mouse",
+    isTrusted: true,
+  });
+  await flushMicrotasks();
+
+  engine.playKeyPress({ eventId: 10 });
+  engine.playKeyPress({ eventId: 11 });
+  engine.playKeyPress({ eventId: 12 });
+
+  const keySources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.length ?? 0) === 8820
+  );
+  assert.equal(keySources.length, 3);
+  assert.notEqual(keySources[0], keySources[1]);
+  assert.notEqual(keySources[1], keySources[2]);
+  assert.equal(engine.getMasterGainValue(), 1);
+
+  keySources.forEach((src) => src.onended?.());
+  const endedDiags = diag.filter((d) => d.sourceLifecycle === "ended");
+  assert.equal(endedDiags.length, 3);
+  assert.equal(endedDiags[0].outcome, "completed");
+
+  engine.dispose();
+});
+
+test("stalled untrusted mock-touch resume does not block subsequent trusted gesture from calling ctx.resume()", async () => {
+  const mockCtx = new MockAudioContext(false);
+  const diag: AudioDiagnosticEntry[] = [];
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => mockCtx,
+    fetchImpl: createMockFetch(),
+  });
+
+  engine.preload();
+  await flushMicrotasks();
+
+  // Untrusted mock touch leaves resume() pending without settling yet
+  void engine.unlockSyncFromGesture({
+    eventId: 1,
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: false,
+    mockTouchStep: "1/2",
+  });
+  assert.equal(mockCtx.resumeCalls, 1);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  // Real trusted user tap arrives before mock resume settles and MUST call ctx.resume() synchronously
+  const trustedUnlockPromise = engine.unlockSyncFromGesture({
+    eventId: 2,
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: true,
+  });
+  assert.equal(mockCtx.resumeCalls, 2);
+
+  engine.playKeyPress({ eventId: 3 });
+  mockCtx.resolveResume();
+  const unlocked = await trustedUnlockPromise;
+  await flushMicrotasks();
+
+  assert.equal(unlocked, true);
+  assert.equal(engine.isAudioUnlocked(), true);
+  const playedKeys = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.length ?? 0) === 8820
+  );
+  assert.equal(playedKeys.length, 1);
+  assert.ok(
+    diag.some((d) => d.triggerSource === "touch" && d.isTrusted && d.resumeCalled)
+  );
+
+  engine.dispose();
+});
+
+test("transient fetch and decode failures recover cleanly on subsequent retries without locking fallback", async () => {
+  const mockCtx = new MockAudioContext(true);
+  let typingFetchAttempts = 0;
+  let typingDecodeAttempts = 0;
+
+  mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
+    if (data.byteLength <= 1000) {
+      typingDecodeAttempts++;
+      if (typingDecodeAttempts === 1) {
+        throw new Error("transient decode failure");
+      }
+      return new MockBuffer(8820, 44100, 0.25);
+    }
+    return new MockBuffer(44100 * 5, 44100, 0.25);
+  };
+
+  const flakyFetch = async (url: string) => {
+    if (url.includes("typing-key")) {
+      typingFetchAttempts++;
+      if (typingFetchAttempts === 1) {
+        return {
+          ok: false,
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
+          },
+        };
+      }
+    }
+    return {
+      ok: true,
+      async arrayBuffer() {
+        return new ArrayBuffer(url.includes("energy-transfer") ? 2048 : 256);
+      },
+    };
+  };
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    minIntervalMs: 0,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: flakyFetch,
+  });
+
+  // First unlock attempt hits HTTP !res.ok; buffer stays undecoded
+  await engine.unlockSyncFromGesture({ eventId: 1, isTrusted: true });
+  await flushMicrotasks();
+  assert.equal(typingFetchAttempts, 1);
+
+  // Second playKeyPress retries fetch, hits decode error #1, should NOT permanently lock fallback
+  engine.playKeyPress({ eventId: 2 });
+  await flushMicrotasks();
+  assert.equal(typingFetchAttempts, 2);
+  assert.equal(typingDecodeAttempts, 1);
+
+  // Third playKeyPress retries decode and succeeds with a real AudioBufferSourceNode
+  engine.playKeyPress({ eventId: 3 });
+  await flushMicrotasks();
+  assert.equal(typingDecodeAttempts, 2);
+
+  const startedKeys = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.length ?? 0) === 8820
+  );
+  assert.equal(startedKeys.length, 1);
+
+  engine.dispose();
+});
+
+test("interrupted/suspended statechange and visibilitychange restore unlock, clear silent prime, restore masterGain, and prevent duplicate awakening sources", async () => {
+  const mockCtx = new MockAudioContext(false);
+  const diag: AudioDiagnosticEntry[] = [];
+  const awakeningFetchControl: {
+    resolve?: (res: { ok: boolean; arrayBuffer: () => Promise<ArrayBuffer> }) => void;
+  } = {};
+
+  const controlledFetch = async (url: string) => {
+    if (url.includes("energy-transfer")) {
+      return new Promise<{ ok: boolean; arrayBuffer: () => Promise<ArrayBuffer> }>(
+        (resolve) => {
+          awakeningFetchControl.resolve = resolve;
+        }
+      );
+    }
+    return {
+      ok: true,
+      async arrayBuffer() {
+        return new ArrayBuffer(256);
+      },
+    };
+  };
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    minIntervalMs: 0,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => mockCtx,
+    fetchImpl: controlledFetch,
+  });
+
+  // First unlock runs cleanly
+  const unlock1 = engine.unlockSyncFromGesture({ eventId: 1, isTrusted: true });
+  mockCtx.resolveResume();
+  await unlock1;
+  await flushMicrotasks();
+  assert.equal(engine.isAudioUnlocked(), true);
+
+  // Simulate OS interruption followed by visibility backgrounding & return while suspended
+  mockCtx.emitStateChange("interrupted");
+  assert.equal(engine.isAudioUnlocked(), false);
+  engine.handleVisibilityChange(true);
+  mockCtx.state = "suspended";
+  engine.handleVisibilityChange(false);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  // Second gesture unlocks again, re-primes, and starts awakening hold while awakening fetch is still pending
+  const unlock2 = engine.unlockSyncFromGesture({ eventId: 2, isTrusted: true });
+  mockCtx.resolveResume();
+  await unlock2;
+  assert.equal(engine.isAudioUnlocked(), true);
+  assert.equal(engine.getMasterGainValue(), 1);
+
+  engine.beginAwakeningHoldFromGesture({
+    eventId: 3,
+    pointerType: "touch",
+    triggerSource: "touch",
+    isTrusted: true,
+  });
+  // Simulated statechange:running while awakening decode is pending must not spawn duplicate nodes
+  mockCtx.emitStateChange("running");
+  assert.ok(awakeningFetchControl.resolve);
+  awakeningFetchControl.resolve({
+    ok: true,
+    async arrayBuffer() {
+      return new ArrayBuffer(2048);
+    },
+  });
+  await flushMicrotasks();
+
+  const awakeningSources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && (s.buffer?.duration ?? 0) >= 4.9
+  );
+  assert.equal(awakeningSources.length, 1);
+  assert.ok(diag.some((d) => d.lifecycleEvent === "statechange:interrupted"));
+  assert.ok(diag.some((d) => d.lifecycleEvent === "visibilitychange:hidden"));
+  assert.ok(diag.some((d) => d.lifecycleEvent === "visibilitychange:visible"));
+
+  // Replay cleans up cleanly
+  engine.resetForReplay();
+  assert.equal(awakeningSources[0].stoppedCalls.length, 1);
+
+  engine.dispose();
+});
+
+test("stale queued typing requests expire instead of bursting and sound preference defaults ON with explicit mute persistence", async () => {
+  const mockCtx = new MockAudioContext(false);
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    minIntervalMs: 0,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: createMockFetch(),
+  });
+
+  // Mock performance.now progression cleanly without real sleep timers
+  const originalNow = performance.now.bind(performance);
+  let fakeNow = 1000;
+  performance.now = () => fakeNow;
+
+  try {
+    engine.playKeyPress({ eventId: 1 });
+    // Advance > 220ms before unlock completes
+    fakeNow = 1400;
+    const unlockPromise = engine.unlockSyncFromGesture({
+      eventId: 2,
+      isTrusted: true,
+    });
+    mockCtx.resolveResume();
+    await unlockPromise;
+    await flushMicrotasks();
+
+    const playedKeys = mockCtx.sources.filter(
+      (s) => s.startedCalls.length === 1 && (s.buffer?.length ?? 0) === 8820
+    );
+    assert.equal(playedKeys.length, 0);
+  } finally {
+    performance.now = originalNow;
+    engine.dispose();
+  }
+
+  // Test sound preference defaults ON and persists explicit mute across visits
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        store.set(key, val);
+      },
+    },
+    dispatchEvent: () => true,
+  };
+
+  try {
+    assert.equal(readStoredSoundEnabled(), true);
+    writeStoredSoundEnabled(false);
+    assert.equal(readStoredSoundEnabled(), false);
+    writeStoredSoundEnabled(true);
+    assert.equal(readStoredSoundEnabled(), true);
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+  }
 });
