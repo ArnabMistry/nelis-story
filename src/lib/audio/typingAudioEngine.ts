@@ -1,3 +1,5 @@
+import { readStoredSoundEnabled } from "./useSoundPreference";
+
 export interface TypingAudioOptions {
   src?: string;
   awakeningSrc?: string;
@@ -5,9 +7,9 @@ export interface TypingAudioOptions {
   awakeningVolume?: number;
   minIntervalMs?: number;
   maxTransientSec?: number;
+  initialEnabled?: boolean;
 }
 
-export type SoundPreference = "unset" | "enabled" | "muted";
 export type AwakeningPlaybackState = "idle" | "holding" | "committed";
 
 const DEFAULT_SRC = "/audio/sfx/typing-key.mp3";
@@ -50,7 +52,7 @@ function detectTransientOffsetSec(buffer: AudioBuffer): number {
 /**
  * Shared Web Audio API sound-effects manager (with HTMLAudio fallback) handling
  * both opening typing clicks and the continuous 5s Stargazer awakening sequence
- * over one single AudioContext and master gain stage.
+ * over one single AudioContext and global preference (ON by default).
  */
 export class TypingAudioEngine {
   private readonly src: string;
@@ -91,8 +93,8 @@ export class TypingAudioEngine {
   private fallbackCursor = 0;
   private useFallback = false;
 
-  private preference: SoundPreference = "unset";
-  private enabled = false;
+  private enabled: boolean;
+  private isUnlocked = false;
   private lastPlayedAtMs = 0;
   private lastRate = 1.0;
   private disposed = false;
@@ -104,21 +106,25 @@ export class TypingAudioEngine {
     this.awakeningVolume = options.awakeningVolume ?? DEFAULT_AWAKENING_VOLUME;
     this.minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
     this.maxTransientSec = options.maxTransientSec ?? DEFAULT_MAX_TRANSIENT_SEC;
+    this.enabled = options.initialEnabled ?? readStoredSoundEnabled();
   }
 
   public isEnabled(): boolean {
     return this.enabled;
   }
 
-  public isExplicitlyMuted(): boolean {
-    return this.preference === "muted";
+  public isMuted(): boolean {
+    return !this.enabled;
   }
 
   public getAwakeningState(): AwakeningPlaybackState {
     return this.awakeningState;
   }
 
-  /** Preloads both SFX resources once in the background without autoplay. */
+  /**
+   * Preloads audio resources and warms Web Audio decoding cleanly if allowed
+   * by the browser's autoplay policy, without forcing audible output when muted.
+   */
   public preload(): void {
     if (this.disposed || typeof window === "undefined") return;
     if (!this.rawFetchPromise) {
@@ -130,6 +136,25 @@ export class TypingAudioEngine {
       this.rawAwakeningFetchPromise = fetch(this.awakeningSrc)
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null);
+    }
+
+    if (this.enabled && !this.audioCtx) {
+      try {
+        if (this.ensureAudioContextInitialized()) {
+          const ctx = this.audioCtx as AudioContext | null;
+          if (ctx && ctx.state === "running") {
+            this.isUnlocked = true;
+          }
+          if (!this.decodePromise) {
+            this.decodePromise = this.loadAndDecodeTypingBuffer();
+          }
+          if (!this.decodeAwakeningPromise) {
+            this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
+          }
+        }
+      } catch {
+        // Ignore browser autoplay restrictions prior to user gesture
+      }
     }
   }
 
@@ -144,39 +169,37 @@ export class TypingAudioEngine {
     if (!this.audioCtx) {
       this.audioCtx = new AudioCtx();
       this.masterGain = this.audioCtx.createGain();
-      this.masterGain.gain.setValueAtTime(1, this.audioCtx.currentTime);
+      this.masterGain.gain.setValueAtTime(
+        this.enabled ? 1 : 0,
+        this.audioCtx.currentTime
+      );
       this.masterGain.connect(this.audioCtx.destination);
     }
     return true;
   }
 
   /**
-   * Must be invoked directly inside an interactive user gesture (click/keydown/tap)
-   * when toggling sound on/off. Resumes shared AudioContext and tracks explicit mute state.
+   * Unlocks and resumes the shared AudioContext inside a valid user interaction
+   * (pointer, touch, or keyboard) when sound is globally enabled. Does not override explicit mute.
    */
-  public async setEnabledFromGesture(shouldEnable: boolean): Promise<boolean> {
-    if (this.disposed) return false;
-
-    this.enabled = shouldEnable;
-    this.preference = shouldEnable ? "enabled" : "muted";
-
-    if (!shouldEnable) {
-      this.stopActiveVoices();
-      this.stopAwakeningImmediate();
-      return false;
-    }
+  public async unlockFromUserGesture(): Promise<void> {
+    if (this.disposed || !this.enabled) return;
 
     this.preload();
 
     try {
       const hasWebAudio = this.ensureAudioContextInitialized();
       if (!hasWebAudio || !this.audioCtx) {
-        return true;
+        this.isUnlocked = true;
+        return;
       }
 
       if (this.audioCtx.state === "suspended") {
         await this.audioCtx.resume();
       }
+      if (!this.enabled || this.disposed) return;
+
+      this.isUnlocked = this.audioCtx.state === "running";
 
       if (this.masterGain) {
         this.masterGain.gain.cancelScheduledValues(this.audioCtx.currentTime);
@@ -189,12 +212,38 @@ export class TypingAudioEngine {
       if (!this.awakeningBuffer && !this.decodeAwakeningPromise) {
         this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
       }
-      await this.decodePromise;
     } catch {
       this.initFallbackPool();
       this.useFallback = true;
+      this.isUnlocked = true;
+    }
+  }
+
+  /**
+   * Toggles the global audio preference inside a user gesture.
+   * Muting immediately stops all active sounds and silences master gain.
+   */
+  public async setEnabledFromGesture(shouldEnable: boolean): Promise<boolean> {
+    if (this.disposed) return false;
+
+    this.enabled = shouldEnable;
+
+    if (!shouldEnable) {
+      this.stopActiveVoices();
+      this.stopAwakeningImmediate();
+      if (this.audioCtx && this.masterGain) {
+        try {
+          const now = this.audioCtx.currentTime;
+          this.masterGain.gain.cancelScheduledValues(now);
+          this.masterGain.gain.setValueAtTime(0, now);
+        } catch {
+          // Ignore gain error
+        }
+      }
+      return false;
     }
 
+    await this.unlockFromUserGesture();
     return this.enabled;
   }
 
@@ -270,6 +319,7 @@ export class TypingAudioEngine {
     this.lastPlayedAtMs = nowMs;
 
     if (this.useFallback) {
+      if (!this.isUnlocked) return;
       this.playFallbackVoice();
       return;
     }
@@ -338,23 +388,15 @@ export class TypingAudioEngine {
 
   /**
    * Starts the continuous 5-second combined energy-transfer & bouquet chime recording
-   * at time zero inside the user's touch-and-hold / keyboard gesture, unless explicitly muted
-   * or already active.
+   * at time zero inside the user's touch-and-hold / keyboard gesture if sound is enabled.
    */
   public beginAwakeningHoldFromGesture(): void {
-    if (this.disposed || this.preference === "muted") {
+    if (this.disposed || !this.enabled) {
       return;
     }
 
-    // Prevent duplicate playback if an awakening interaction is already holding or committed
     if (this.awakeningState !== "idle") {
       return;
-    }
-
-    // Unlock audio automatically on explicit flower touch gesture unless user opted out
-    if (this.preference === "unset") {
-      this.preference = "enabled";
-      this.enabled = true;
     }
 
     this.awakeningState = "holding";
@@ -371,6 +413,7 @@ export class TypingAudioEngine {
 
     const hasWebAudio = this.ensureAudioContextInitialized();
     if (!hasWebAudio || !this.audioCtx || !this.masterGain) {
+      this.isUnlocked = true;
       this.playAwakeningFallback();
       return;
     }
@@ -379,6 +422,7 @@ export class TypingAudioEngine {
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
     }
+    this.isUnlocked = true;
     this.masterGain.gain.cancelScheduledValues(ctx.currentTime);
     this.masterGain.gain.setValueAtTime(1, ctx.currentTime);
 
@@ -394,7 +438,7 @@ export class TypingAudioEngine {
     void this.decodeAwakeningPromise.then((buffer) => {
       if (
         this.disposed ||
-        this.preference === "muted" ||
+        !this.enabled ||
         this.awakeningSessionId !== sessionId ||
         this.awakeningState === "idle"
       ) {
@@ -423,7 +467,7 @@ export class TypingAudioEngine {
   ): void {
     const ctx = this.audioCtx;
     const master = this.masterGain;
-    if (!ctx || !master || this.disposed || this.preference === "muted") return;
+    if (!ctx || !master || this.disposed || !this.enabled) return;
 
     this.stopAwakeningNodesOnly();
 
@@ -469,7 +513,7 @@ export class TypingAudioEngine {
   }
 
   private playAwakeningFallback(): void {
-    if (typeof Audio === "undefined" || this.preference === "muted") return;
+    if (typeof Audio === "undefined" || !this.enabled) return;
     try {
       if (!this.awakeningFallbackEl) {
         this.awakeningFallbackEl = new Audio(this.awakeningSrc);
@@ -647,7 +691,6 @@ export class TypingAudioEngine {
 
   public dispose(): void {
     this.disposed = true;
-    this.enabled = false;
     this.stopActiveVoices();
     this.stopAwakeningImmediate();
     try {

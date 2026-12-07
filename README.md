@@ -46,8 +46,9 @@ src/
       typewriter.ts                     # Grapheme segmentation & punctuation pacing
       usePrefersReducedMotion.ts        # SSR-safe reduced-motion subscription
     audio/
-      types.ts                          # Sound architecture contract (silent by default)
-      typingAudioEngine.ts              # Shared Web Audio engine (opening keys & 5s awakening clip)
+      types.ts                          # Audio state & cue architectural contract
+      typingAudioEngine.ts              # Shared Web Audio engine (default ON, respects explicit mute)
+      useSoundPreference.ts             # Persistent global sound preference store (default ON)
     flower/
       awakeningRenderer.ts              # Single-context WebGL pollen, demo ring, ripple & curved stream
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata

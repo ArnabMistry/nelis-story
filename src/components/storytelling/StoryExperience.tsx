@@ -13,6 +13,11 @@ import {
 } from "@/lib/animation/typewriter";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
 import { TypingAudioEngine } from "@/lib/audio/typingAudioEngine";
+import {
+  readStoredSoundEnabled,
+  useSoundPreference,
+  writeStoredSoundEnabled,
+} from "@/lib/audio/useSoundPreference";
 import type {
   FlowerInteractionState,
   OpeningBeat,
@@ -65,7 +70,7 @@ export function StoryExperience() {
     useState<FlowerInteractionState>("single");
   const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
   const [heartOrigin, setHeartOrigin] = useState<ScreenOrigin | null>(null);
-  const [soundEnabled, setSoundEnabled] = useState(false);
+  const soundEnabled = useSoundPreference();
   const letterBloomRef = useRef(0);
   const typingAudioRef = useRef<TypingAudioEngine | null>(null);
   const awakeningCommittedRef = useRef(false);
@@ -95,11 +100,23 @@ export function StoryExperience() {
     return null;
   }, [state]);
 
-  // Initialize and preload reusable typing audio engine cleanly without autoplay
+  // Initialize shared audio engine with global default ON preference & gesture unlock
   useEffect(() => {
-    const engine = new TypingAudioEngine();
+    const engine = new TypingAudioEngine({
+      initialEnabled: readStoredSoundEnabled(),
+    });
     typingAudioRef.current = engine;
     engine.preload();
+
+    const handleFirstValidGesture = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target && target.closest("[data-sound-toggle]")) {
+        return;
+      }
+      if (engine.isEnabled()) {
+        void engine.unlockFromUserGesture();
+      }
+    };
 
     const handleVisibility = () => {
       if (document.hidden) {
@@ -111,9 +128,31 @@ export function StoryExperience() {
         }
       }
     };
+
+    document.addEventListener("pointerdown", handleFirstValidGesture, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("touchstart", handleFirstValidGesture, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("keydown", handleFirstValidGesture, {
+      capture: true,
+      passive: true,
+    });
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
+      document.removeEventListener("pointerdown", handleFirstValidGesture, {
+        capture: true,
+      });
+      document.removeEventListener("touchstart", handleFirstValidGesture, {
+        capture: true,
+      });
+      document.removeEventListener("keydown", handleFirstValidGesture, {
+        capture: true,
+      });
       document.removeEventListener("visibilitychange", handleVisibility);
       engine.dispose();
       typingAudioRef.current = null;
@@ -121,12 +160,15 @@ export function StoryExperience() {
   }, []);
 
   const handleToggleSound = useCallback(() => {
+    const nextEnabled = !readStoredSoundEnabled();
+    writeStoredSoundEnabled(nextEnabled);
+    void typingAudioRef.current?.setEnabledFromGesture(nextEnabled);
+  }, []);
+
+  useEffect(() => {
     const engine = typingAudioRef.current;
-    const nextEnabled = !soundEnabled;
-    setSoundEnabled(nextEnabled);
-    if (engine) {
-      void engine.setEnabledFromGesture(nextEnabled);
-    }
+    if (!engine || engine.isEnabled() === soundEnabled) return;
+    void engine.setEnabledFromGesture(soundEnabled);
   }, [soundEnabled]);
 
   const handleCharacterTyped = useCallback(() => {
@@ -390,11 +432,8 @@ export function StoryExperience() {
         setHasInteractedWithFlower(true);
 
         const audioEngine = typingAudioRef.current;
-        if (audioEngine && !audioEngine.isExplicitlyMuted()) {
+        if (audioEngine && audioEngine.isEnabled()) {
           audioEngine.beginAwakeningHoldFromGesture();
-          if (audioEngine.isEnabled()) {
-            setSoundEnabled(true);
-          }
         }
         return;
       }
@@ -498,12 +537,9 @@ export function StoryExperience() {
         pointerInputRef.current.keyboardTriggerCount += 1;
 
         const audioEngine = typingAudioRef.current;
-        if (audioEngine && !audioEngine.isExplicitlyMuted()) {
+        if (audioEngine && audioEngine.isEnabled()) {
           audioEngine.beginAwakeningHoldFromGesture();
           audioEngine.commitAwakeningPlayback();
-          if (audioEngine.isEnabled()) {
-            setSoundEnabled(true);
-          }
         }
       }
     },
@@ -684,13 +720,14 @@ export function StoryExperience() {
             {!reducedMotion && (
               <button
                 type="button"
+                data-sound-toggle="true"
                 onClick={handleToggleSound}
                 aria-pressed={soundEnabled}
                 className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
                 aria-label={
                   soundEnabled
-                    ? "Mute opening typing sound"
-                    : "Enable opening typing sound"
+                    ? "Mute sound effects"
+                    : "Enable sound effects"
                 }
               >
                 {soundEnabled ? "Sound on" : "Sound off"}
@@ -852,11 +889,12 @@ export function StoryExperience() {
             <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               <button
                 type="button"
+                data-sound-toggle="true"
                 onClick={handleToggleSound}
                 aria-pressed={soundEnabled}
                 className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
                 aria-label={
-                  soundEnabled ? "Mute awakening sound" : "Enable awakening sound"
+                  soundEnabled ? "Mute sound effects" : "Enable sound effects"
                 }
               >
                 {soundEnabled ? "Sound on" : "Sound off"}
