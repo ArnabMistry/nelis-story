@@ -18,6 +18,10 @@ import {
   useSoundPreference,
   writeStoredSoundEnabled,
 } from "@/lib/audio/useSoundPreference";
+import {
+  useSingleTapActivation,
+  type TapActivationMeta,
+} from "@/lib/interaction/useSingleTapActivation";
 import type {
   FlowerInteractionState,
   OpeningBeat,
@@ -37,7 +41,7 @@ const StargazerScene = dynamic(
 type BeatPhase = "typing" | "holding" | "dissolving" | "fading" | "dark";
 
 const MICRO_ACTION_BUTTON_CLASS =
-  "pointer-events-auto min-h-[44px] min-w-[44px] px-4 py-2 font-sans text-[10px] tracking-[0.24em] uppercase text-[#f5ede4]/38 transition-opacity duration-700 hover:text-[#f5ede4]/80 active:text-[#f5ede4]/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full";
+  "pointer-events-auto min-h-[44px] min-w-[44px] touch-manipulation px-4 py-2 font-sans text-[10px] tracking-[0.24em] uppercase text-[#f5ede4]/38 transition-opacity duration-700 [@media(hover:hover)]:hover:text-[#f5ede4]/80 active:text-[#f5ede4]/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#e88ca5]/60 rounded-full";
 
 const SCENE_BEATS: Record<
   "sentence-01" | "sentence-02" | "sentence-03" | "name-reveal",
@@ -100,7 +104,7 @@ export function StoryExperience() {
     return null;
   }, [state]);
 
-  // Initialize shared audio engine with global default ON preference & gesture unlock
+  // Initialize shared audio engine with global default ON preference & deduplicated gesture unlock
   useEffect(() => {
     const engine = new TypingAudioEngine({
       initialEnabled: readStoredSoundEnabled(),
@@ -108,24 +112,37 @@ export function StoryExperience() {
     typingAudioRef.current = engine;
     engine.preload();
 
-    const handleFirstValidGesture = (event: Event) => {
+    let nextEventId = 1;
+
+    const handleTrustedUnlock = (event: Event) => {
+      if (!event.isTrusted) return;
       const target = event.target as Element | null;
       if (target && target.closest("[data-sound-toggle]")) {
         return;
       }
-      if (engine.isEnabled()) {
-        const ptrType =
-          "pointerType" in event
-            ? String((event as PointerEvent).pointerType)
-            : event.type === "touchstart"
-              ? "touch"
-              : "keyboard";
-        void engine.unlockSyncFromGesture({
-          eventType: event.type,
-          pointerType: ptrType,
-          isTrusted: event.isTrusted,
-        });
+      if (!engine.isEnabled()) return;
+
+      // Retry unlock on trusted pointerup/touchend only if context is still not running
+      if (
+        (event.type === "pointerup" || event.type === "touchend") &&
+        engine.isAudioUnlocked()
+      ) {
+        return;
       }
+
+      const ptrType =
+        "pointerType" in event
+          ? String((event as PointerEvent).pointerType)
+          : event.type === "touchstart" || event.type === "touchend"
+            ? "touch"
+            : "keyboard";
+
+      void engine.unlockSyncFromGesture({
+        eventId: nextEventId++,
+        eventType: event.type,
+        pointerType: ptrType,
+        isTrusted: event.isTrusted,
+      });
     };
 
     const handleVisibility = () => {
@@ -139,28 +156,52 @@ export function StoryExperience() {
       }
     };
 
-    document.addEventListener("pointerdown", handleFirstValidGesture, {
-      capture: true,
-      passive: true,
-    });
-    document.addEventListener("touchstart", handleFirstValidGesture, {
-      capture: true,
-      passive: true,
-    });
-    document.addEventListener("keydown", handleFirstValidGesture, {
+    const supportsPointer =
+      typeof window !== "undefined" && "PointerEvent" in window;
+
+    if (supportsPointer) {
+      document.addEventListener("pointerdown", handleTrustedUnlock, {
+        capture: true,
+        passive: true,
+      });
+      document.addEventListener("pointerup", handleTrustedUnlock, {
+        capture: true,
+        passive: true,
+      });
+    } else {
+      document.addEventListener("touchstart", handleTrustedUnlock, {
+        capture: true,
+        passive: true,
+      });
+      document.addEventListener("touchend", handleTrustedUnlock, {
+        capture: true,
+        passive: true,
+      });
+    }
+
+    document.addEventListener("keydown", handleTrustedUnlock, {
       capture: true,
       passive: true,
     });
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      document.removeEventListener("pointerdown", handleFirstValidGesture, {
-        capture: true,
-      });
-      document.removeEventListener("touchstart", handleFirstValidGesture, {
-        capture: true,
-      });
-      document.removeEventListener("keydown", handleFirstValidGesture, {
+      if (supportsPointer) {
+        document.removeEventListener("pointerdown", handleTrustedUnlock, {
+          capture: true,
+        });
+        document.removeEventListener("pointerup", handleTrustedUnlock, {
+          capture: true,
+        });
+      } else {
+        document.removeEventListener("touchstart", handleTrustedUnlock, {
+          capture: true,
+        });
+        document.removeEventListener("touchend", handleTrustedUnlock, {
+          capture: true,
+        });
+      }
+      document.removeEventListener("keydown", handleTrustedUnlock, {
         capture: true,
       });
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -169,10 +210,10 @@ export function StoryExperience() {
     };
   }, []);
 
-  const handleToggleSound = useCallback(() => {
+  const handleToggleSound = useCallback((meta?: TapActivationMeta) => {
     const nextEnabled = !readStoredSoundEnabled();
     writeStoredSoundEnabled(nextEnabled);
-    void typingAudioRef.current?.setEnabledFromGesture(nextEnabled);
+    void typingAudioRef.current?.setEnabledFromGesture(nextEnabled, meta);
   }, []);
 
   useEffect(() => {
@@ -641,6 +682,11 @@ export function StoryExperience() {
     }
   }, []);
 
+  const soundTapHandlers = useSingleTapActivation(handleToggleSound);
+  const skipTapHandlers = useSingleTapActivation(handleSkipOpening, {
+    disabled: state === "opening",
+  });
+
   const isTextPhase =
     state === "opening" ||
     state === "sentence-01" ||
@@ -731,7 +777,10 @@ export function StoryExperience() {
               <button
                 type="button"
                 data-sound-toggle="true"
-                onClick={handleToggleSound}
+                onPointerDown={soundTapHandlers.onPointerDown}
+                onPointerUp={soundTapHandlers.onPointerUp}
+                onPointerCancel={soundTapHandlers.onPointerCancel}
+                onClick={soundTapHandlers.onClick}
                 aria-pressed={soundEnabled}
                 className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
                 aria-label={
@@ -746,7 +795,10 @@ export function StoryExperience() {
 
             <button
               type="button"
-              onClick={handleSkipOpening}
+              onPointerDown={skipTapHandlers.onPointerDown}
+              onPointerUp={skipTapHandlers.onPointerUp}
+              onPointerCancel={skipTapHandlers.onPointerCancel}
+              onClick={skipTapHandlers.onClick}
               disabled={state === "opening"}
               tabIndex={state !== "opening" ? 0 : -1}
               className={`${MICRO_ACTION_BUTTON_CLASS} ${
@@ -900,7 +952,10 @@ export function StoryExperience() {
               <button
                 type="button"
                 data-sound-toggle="true"
-                onClick={handleToggleSound}
+                onPointerDown={soundTapHandlers.onPointerDown}
+                onPointerUp={soundTapHandlers.onPointerUp}
+                onPointerCancel={soundTapHandlers.onPointerCancel}
+                onClick={soundTapHandlers.onClick}
                 aria-pressed={soundEnabled}
                 className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
                 aria-label={

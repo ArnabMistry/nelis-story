@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
+import { useSingleTapActivation } from "@/lib/interaction/useSingleTapActivation";
+import type { ScreenOrigin } from "@/types/story";
 
 interface HandDrawnHeartProps {
   visible: boolean;
@@ -95,18 +97,22 @@ export function HandDrawnHeart({
 
   const canActivate = visible && !activated && effectivePhase === "beating";
 
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
+  const triggerActivation = () => {
     if (!canActivate) return;
 
     const rect = buttonRef.current?.getBoundingClientRect();
-    const origin = rect
+    const origin: ScreenOrigin = rect
       ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
       : { x: window.innerWidth / 2, y: window.innerHeight * 0.8 };
 
     setPhase("activated");
     onActivate(origin);
   };
+
+  const tapHandlers = useSingleTapActivation(triggerActivation, {
+    disabled: !canActivate,
+    stopPropagation: true,
+  });
 
   const beatClass =
     effectivePhase === "activated"
@@ -121,11 +127,14 @@ export function HandDrawnHeart({
     <button
       ref={buttonRef}
       type="button"
-      onClick={handleClick}
+      onPointerDown={tapHandlers.onPointerDown}
+      onPointerUp={tapHandlers.onPointerUp}
+      onPointerCancel={tapHandlers.onPointerCancel}
+      onClick={tapHandlers.onClick}
       disabled={!canActivate}
       tabIndex={canActivate ? 0 : -1}
       aria-label="Open the two-month anniversary letter"
-      className={`relative inline-flex min-h-[72px] min-w-[72px] items-center justify-center bg-transparent border-0 rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#B21F3B]/75 transition-opacity duration-500 ${
+      className={`relative inline-flex min-h-[72px] min-w-[72px] touch-manipulation items-center justify-center bg-transparent border-0 rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#B21F3B]/75 transition-opacity duration-500 ${
         visible ? "opacity-100" : "opacity-0 pointer-events-none"
       } ${canActivate ? "cursor-pointer" : "cursor-default"}`}
     >

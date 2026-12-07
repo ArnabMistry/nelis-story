@@ -268,3 +268,14 @@ body {
     animation: none;
   }
 }
+
+/* Scope hover states strictly to hover-capable pointers so mobile touch never triggers sticky hover jumps */
+.story-hover-ivory {
+  transition: color 300ms ease, opacity 500ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .story-hover-ivory:hover {
+    color: var(--text-ivory);
+  }
+}

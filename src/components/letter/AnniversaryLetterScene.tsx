@@ -12,6 +12,7 @@ import { ANIMATION_TIMING } from "@/config/animation";
 import { ANNIVERSARY_LETTER } from "@/config/anniversaryLetter";
 import { compileSectionHandwritingStrokes } from "@/lib/letter/HandwritingPathSource";
 import { ParticleEngine } from "@/lib/letter/ParticleEngine";
+import { useSingleTapActivation } from "@/lib/interaction/useSingleTapActivation";
 import type { ScreenOrigin } from "@/types/story";
 import { ParticleTextReveal } from "./ParticleTextReveal";
 
@@ -415,6 +416,14 @@ export function AnniversaryLetterScene({
     onLetterEnteredRef.current?.();
   }, [sections]);
 
+  const speedUpTapHandlers = useSingleTapActivation(handleSpeedUp, {
+    disabled: allRevealed || isMaxHeads,
+  });
+  const revealTapHandlers = useSingleTapActivation(handleSkipReveal, {
+    disabled: allRevealed || reducedMotion,
+  });
+  const replayTapHandlers = useSingleTapActivation(onReplay);
+
   if (!heartOrigin) {
     return null;
   }
@@ -449,13 +458,16 @@ export function AnniversaryLetterScene({
               <button
                 ref={speedUpBtnRef}
                 type="button"
-                onClick={handleSpeedUp}
+                onPointerDown={speedUpTapHandlers.onPointerDown}
+                onPointerUp={speedUpTapHandlers.onPointerUp}
+                onPointerCancel={speedUpTapHandlers.onPointerCancel}
+                onClick={speedUpTapHandlers.onClick}
                 aria-disabled={isMaxHeads}
                 tabIndex={isMaxHeads ? -1 : 0}
-                className={`pointer-events-auto min-h-[36px] px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] transition-opacity duration-500 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60 ${
+                className={`pointer-events-auto min-h-[36px] touch-manipulation px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] transition-opacity duration-500 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60 ${
                   isMaxHeads
                     ? "cursor-default text-[#A994A5]/30"
-                    : "cursor-pointer text-[#A994A5]/80 hover:text-[#F5EDE4] active:text-[#F4DCCB]"
+                    : "story-hover-ivory cursor-pointer text-[#A994A5]/80 active:text-[#F4DCCB]"
                 }`}
                 aria-label={
                   isMaxHeads
@@ -477,8 +489,11 @@ export function AnniversaryLetterScene({
                 </span>
                 <button
                   type="button"
-                  onClick={handleSkipReveal}
-                  className="pointer-events-auto min-h-[36px] cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 transition-colors hover:text-[#F5EDE4] sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
+                  onPointerDown={revealTapHandlers.onPointerDown}
+                  onPointerUp={revealTapHandlers.onPointerUp}
+                  onPointerCancel={revealTapHandlers.onPointerCancel}
+                  onClick={revealTapHandlers.onClick}
+                  className="story-hover-ivory pointer-events-auto min-h-[36px] touch-manipulation cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
                   aria-label="Reveal full letter immediately"
                 >
                   REVEAL LETTER
@@ -496,8 +511,11 @@ export function AnniversaryLetterScene({
             )}
             <button
               type="button"
-              onClick={onReplay}
-              className="pointer-events-auto min-h-[36px] cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 transition-colors hover:text-[#F5EDE4] sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
+              onPointerDown={replayTapHandlers.onPointerDown}
+              onPointerUp={replayTapHandlers.onPointerUp}
+              onPointerCancel={replayTapHandlers.onPointerCancel}
+              onClick={replayTapHandlers.onClick}
+              className="story-hover-ivory pointer-events-auto min-h-[36px] touch-manipulation cursor-pointer px-1 py-1 font-sans text-[9.5px] uppercase tracking-[0.16em] text-[#A994A5]/75 sm:text-[10px] sm:tracking-[0.2em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#D88A9B]/60"
             >
               REPLAY
             </button>
