@@ -114,7 +114,17 @@ export function StoryExperience() {
         return;
       }
       if (engine.isEnabled()) {
-        void engine.unlockFromUserGesture();
+        const ptrType =
+          "pointerType" in event
+            ? String((event as PointerEvent).pointerType)
+            : event.type === "touchstart"
+              ? "touch"
+              : "keyboard";
+        void engine.unlockSyncFromGesture({
+          eventType: event.type,
+          pointerType: ptrType,
+          isTrusted: event.isTrusted,
+        });
       }
     };
 
