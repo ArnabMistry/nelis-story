@@ -47,7 +47,7 @@ src/
       usePrefersReducedMotion.ts        # SSR-safe reduced-motion subscription
     audio/
       types.ts                          # Sound architecture contract (silent by default)
-      typingAudioEngine.ts              # Reusable Web Audio API opening keypress engine
+      typingAudioEngine.ts              # Shared Web Audio engine (opening keys & 5s awakening clip)
     flower/
       awakeningRenderer.ts              # Single-context WebGL pollen, demo ring, ripple & curved stream
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata

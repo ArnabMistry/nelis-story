@@ -68,6 +68,8 @@ export function StoryExperience() {
   const [soundEnabled, setSoundEnabled] = useState(false);
   const letterBloomRef = useRef(0);
   const typingAudioRef = useRef<TypingAudioEngine | null>(null);
+  const awakeningCommittedRef = useRef(false);
+  const activeHoldPointerIdRef = useRef<number | null>(null);
 
   const pointerInputRef = useRef<AwakeningPointerInput>({
     isHolding: false,
@@ -102,6 +104,11 @@ export function StoryExperience() {
     const handleVisibility = () => {
       if (document.hidden) {
         engine.stopActiveVoices();
+        if (!awakeningCommittedRef.current && pointerInputRef.current.isHolding) {
+          pointerInputRef.current.isHolding = false;
+          activeHoldPointerIdRef.current = null;
+          engine.cancelAwakeningHold();
+        }
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
@@ -322,7 +329,15 @@ export function StoryExperience() {
     );
   }, []);
 
+  const handleHoldCommitted = useCallback(() => {
+    awakeningCommittedRef.current = true;
+    typingAudioRef.current?.commitAwakeningPlayback();
+  }, []);
+
   const handleAwakeningTriggered = useCallback(() => {
+    awakeningCommittedRef.current = true;
+    activeHoldPointerIdRef.current = null;
+    typingAudioRef.current?.commitAwakeningPlayback();
     pointerInputRef.current.isHolding = false;
     setIsCharging(false);
     setAwaitingAwakening(false);
@@ -355,6 +370,15 @@ export function StoryExperience() {
       if (!flowerReady || state === "heart-journey") return;
 
       if (awaitingAwakening) {
+        // Ignore duplicate pointerdown if already holding or threshold has committed
+        if (
+          awakeningCommittedRef.current ||
+          pointerInputRef.current.isHolding ||
+          activeHoldPointerIdRef.current !== null
+        ) {
+          return;
+        }
+        activeHoldPointerIdRef.current = event.pointerId;
         try {
           event.currentTarget.setPointerCapture(event.pointerId);
         } catch {
@@ -364,6 +388,14 @@ export function StoryExperience() {
         pointerInputRef.current.clientX = event.clientX;
         pointerInputRef.current.clientY = event.clientY;
         setHasInteractedWithFlower(true);
+
+        const audioEngine = typingAudioRef.current;
+        if (audioEngine && !audioEngine.isExplicitlyMuted()) {
+          audioEngine.beginAwakeningHoldFromGesture();
+          if (audioEngine.isEnabled()) {
+            setSoundEnabled(true);
+          }
+        }
         return;
       }
 
@@ -376,7 +408,11 @@ export function StoryExperience() {
   const handleSurfacePointerMove = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
       if (awaitingAwakening) {
-        if (pointerInputRef.current.isHolding) {
+        if (
+          pointerInputRef.current.isHolding &&
+          (activeHoldPointerIdRef.current === null ||
+            event.pointerId === activeHoldPointerIdRef.current)
+        ) {
           pointerInputRef.current.clientX = event.clientX;
           pointerInputRef.current.clientY = event.clientY;
         }
@@ -393,11 +429,34 @@ export function StoryExperience() {
     [awaitingAwakening]
   );
 
-  const handleSurfacePointerRelease = useCallback(() => {
-    if (awaitingAwakening) {
+  const handleSurfacePointerRelease = useCallback(
+    (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!awaitingAwakening) return;
+      if (
+        activeHoldPointerIdRef.current !== null &&
+        event.pointerId !== activeHoldPointerIdRef.current
+      ) {
+        return;
+      }
+      if (
+        activeHoldPointerIdRef.current === null &&
+        !pointerInputRef.current.isHolding
+      ) {
+        return;
+      }
+
+      activeHoldPointerIdRef.current = null;
       pointerInputRef.current.isHolding = false;
-    }
-  }, [awaitingAwakening]);
+
+      // Once hold threshold succeeded, pointer lift MUST NOT interrupt the 5s audio
+      if (awakeningCommittedRef.current) {
+        return;
+      }
+
+      typingAudioRef.current?.cancelAwakeningHold();
+    },
+    [awaitingAwakening]
+  );
 
   const togglePostAwakeningFlower = useCallback(() => {
     if (!flowerReady || awaitingAwakening || state === "heart-journey") return;
@@ -432,10 +491,20 @@ export function StoryExperience() {
       if (!flowerReady) return;
       if (event.key !== "Enter" && event.key !== " ") return;
 
-      if (awaitingAwakening) {
+      if (awaitingAwakening && !awakeningCommittedRef.current) {
         event.preventDefault();
+        awakeningCommittedRef.current = true;
         setHasInteractedWithFlower(true);
         pointerInputRef.current.keyboardTriggerCount += 1;
+
+        const audioEngine = typingAudioRef.current;
+        if (audioEngine && !audioEngine.isExplicitlyMuted()) {
+          audioEngine.beginAwakeningHoldFromGesture();
+          audioEngine.commitAwakeningPlayback();
+          if (audioEngine.isEnabled()) {
+            setSoundEnabled(true);
+          }
+        }
       }
     },
     [awaitingAwakening, flowerReady]
@@ -474,6 +543,8 @@ export function StoryExperience() {
     }
 
     typingAudioRef.current?.stopActiveVoices();
+    awakeningCommittedRef.current = false;
+    activeHoldPointerIdRef.current = null;
     pointerInputRef.current = {
       isHolding: false,
       clientX: 0,
@@ -496,6 +567,8 @@ export function StoryExperience() {
 
   const handleReplay = useCallback(() => {
     typingAudioRef.current?.resetForReplay();
+    awakeningCommittedRef.current = false;
+    activeHoldPointerIdRef.current = null;
     pointerInputRef.current = {
       isHolding: false,
       clientX: 0,
@@ -676,6 +749,7 @@ export function StoryExperience() {
               }
               letterBloomRef={letterBloomRef}
               onInitialReady={handleFlowerInitialReady}
+              onHoldCommitted={handleHoldCommitted}
               onAwakeningTriggered={handleAwakeningTriggered}
               onChargingChange={handleChargingChange}
               onInteractionStateChange={handleInteractionStateChange}
@@ -772,6 +846,23 @@ export function StoryExperience() {
               {OPENING_INVITATION_LINE}
             </p>
           </div>
+
+          {/* Discreet mute/sound toggle during flower awakening before Scene 5 message/heart */}
+          {flowerReady && !bouquetMessageActive && !isDissolvingToLetter && (
+            <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                aria-pressed={soundEnabled}
+                className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
+                aria-label={
+                  soundEnabled ? "Mute awakening sound" : "Enable awakening sound"
+                }
+              >
+                {soundEnabled ? "Sound on" : "Sound off"}
+              </button>
+            </div>
+          )}
 
           {/* Scenes 5–6 — Light-written bouquet message & hand-drawn heart */}
           {bouquetMessageActive && (

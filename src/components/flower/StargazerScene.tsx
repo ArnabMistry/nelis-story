@@ -44,6 +44,8 @@ interface StargazerSceneProps {
   onInitialReady?: () => void;
   /** Fired when the one-time invitation demonstration finishes. */
   onInvitationComplete?: () => void;
+  /** Fired the moment the touch-and-hold threshold commits awakening. */
+  onHoldCommitted?: () => void;
   /** Fired when holding energy completes and light enters the flower. */
   onAwakeningTriggered?: () => void;
   /** Fired when charging starts or is released prematurely. */
@@ -115,6 +117,7 @@ export function StargazerScene({
   letterBloomRef,
   onInitialReady,
   onInvitationComplete,
+  onHoldCommitted,
   onAwakeningTriggered,
   onChargingChange,
   onInteractionStateChange,
@@ -129,6 +132,7 @@ export function StargazerScene({
 
   const onInitialReadyRef = useRef(onInitialReady);
   const onInvitationCompleteRef = useRef(onInvitationComplete);
+  const onHoldCommittedRef = useRef(onHoldCommitted);
   const onAwakeningTriggeredRef = useRef(onAwakeningTriggered);
   const onChargingChangeRef = useRef(onChargingChange);
   const onInteractionStateChangeRef = useRef(onInteractionStateChange);
@@ -174,6 +178,10 @@ export function StargazerScene({
   }, [onInvitationComplete]);
 
   useEffect(() => {
+    onHoldCommittedRef.current = onHoldCommitted;
+  }, [onHoldCommitted]);
+
+  useEffect(() => {
     onAwakeningTriggeredRef.current = onAwakeningTriggered;
   }, [onAwakeningTriggered]);
 
@@ -210,6 +218,7 @@ export function StargazerScene({
       holdTimer = window.setTimeout(
         () => {
           holdTimer = 0;
+          onHoldCommittedRef.current?.();
           onInvitationCompleteRef.current?.();
           onAwakeningTriggeredRef.current?.();
         },
@@ -227,6 +236,7 @@ export function StargazerScene({
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Enter" || e.key === " ") {
+        onHoldCommittedRef.current?.();
         onInvitationCompleteRef.current?.();
         onAwakeningTriggeredRef.current?.();
       }
@@ -675,6 +685,7 @@ export function StargazerScene({
             streamFade = 1;
             energyTransferLocked = true;
             demoDismissFade = 0;
+            onHoldCommittedRef.current?.();
             if (!demoFinished) {
               demoFinished = true;
               onInvitationCompleteRef.current?.();
@@ -711,6 +722,7 @@ export function StargazerScene({
 
             if (holdProgress >= 1) {
               energyTransferLocked = true;
+              onHoldCommittedRef.current?.();
               if (!demoFinished) {
                 demoFinished = true;
                 onInvitationCompleteRef.current?.();
@@ -756,8 +768,8 @@ export function StargazerScene({
           const bell = Math.sin(clamp01(windowRange(et, 0.08, 1.0)) * Math.PI);
           awakenIntensity = Math.max(awakenIntensity, bell * 0.95);
 
-          // Seamlessly hand off into the existing 1-to-4 bouquet transformation
-          if (et >= 0.66 && !autoBouquetSignaled) {
+          // Seamlessly hand off into the 1-to-4 bouquet transformation aligned with ~3s chime
+          if (et >= 0.55 && !autoBouquetSignaled) {
             autoBouquetSignaled = true;
             onAwakeningTriggeredRef.current?.();
           }
@@ -835,14 +847,14 @@ export function StargazerScene({
         const stem2 = easeOutCubic(windowRange(tp, 0.32, 0.64));
         const stem3 = easeOutCubic(windowRange(tp, 0.42, 0.74));
 
-        const rev1 = easeOutCubic(windowRange(tp, 0.36, 0.62));
-        const open1 = easeInOutCubic(windowRange(tp, 0.42, 0.76));
+        const rev1 = easeOutCubic(windowRange(tp, 0.18, 0.48));
+        const open1 = easeInOutCubic(windowRange(tp, 0.24, 0.62));
 
-        const rev2 = easeOutCubic(windowRange(tp, 0.48, 0.74));
-        const open2 = easeInOutCubic(windowRange(tp, 0.54, 0.88));
+        const rev2 = easeOutCubic(windowRange(tp, 0.34, 0.64));
+        const open2 = easeInOutCubic(windowRange(tp, 0.4, 0.78));
 
-        const rev3 = easeOutCubic(windowRange(tp, 0.6, 0.86));
-        const open3 = easeInOutCubic(windowRange(tp, 0.66, 1.0));
+        const rev3 = easeOutCubic(windowRange(tp, 0.5, 0.8));
+        const open3 = easeInOutCubic(windowRange(tp, 0.56, 0.94));
 
         if (!isReduced) {
           t += dt * touchSwayCalm;
