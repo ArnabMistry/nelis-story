@@ -1,15 +1,56 @@
 import { readStoredSoundEnabled } from "./useSoundPreference";
 
+export type TriggerSource =
+  | "page-load"
+  | "pointer"
+  | "touch"
+  | "keyboard"
+  | "replay"
+  | "toggle"
+  | "typewriter"
+  | "mock-touch"
+  | "lifecycle"
+  | "other";
+
 export interface GestureDiagnosticsContext {
   eventId: number;
   eventType: string;
   pointerType: string;
+  triggerSource: TriggerSource;
   isTrusted: boolean;
   mockTouchStep?: "1/2" | "2/2";
   clientX?: number;
   clientY?: number;
   targetElement?: string;
   internalHandlerReceived?: boolean;
+}
+
+export interface AudioDiagnosticEntry {
+  requestId: number;
+  timestamp: number;
+  assetName: string;
+  triggerSource: TriggerSource;
+  isTrusted: boolean;
+  outcome:
+    | "accepted"
+    | "queued"
+    | "rejected"
+    | "cancelled"
+    | "completed"
+    | "lifecycle";
+  contextStateBefore: string;
+  contextStateAfter: string;
+  resumeCalled: boolean;
+  resumeOutcome?: "pending" | "resolved" | "rejected" | "none";
+  bufferDecoded: boolean;
+  freshSourceCreated: boolean;
+  sourceStarted: boolean;
+  individualGain: number | null;
+  masterGain: number | null;
+  sourceLifecycle?: "started" | "cancelled" | "stopped" | "disconnected" | "ended";
+  lifecycleEvent?: string;
+  mockTouchStep?: "1/2" | "2/2";
+  detail?: Record<string, unknown>;
 }
 
 export interface AudioBufferLike {
@@ -79,6 +120,8 @@ export interface TypingAudioOptions {
   minIntervalMs?: number;
   maxTransientSec?: number;
   initialEnabled?: boolean;
+  diagnosticsEnabled?: boolean;
+  onDiagnostic?: (entry: AudioDiagnosticEntry) => void;
   audioContextFactory?: () => AudioContextLike | null;
   fetchImpl?: (input: string) => Promise<{
     ok: boolean;
@@ -99,26 +142,16 @@ const EARLY_CANCEL_FADE_SEC = 0.16;
 const MAX_PENDING_TYPING_AGE_MS = 220;
 const RESUME_STUCK_TIMEOUT_MS = 700;
 
-const IS_DEV =
+const DEFAULT_DIAGNOSTICS_ENABLED =
   typeof process !== "undefined" && process.env.NODE_ENV === "development";
-
-function logAudioDebug(
-  payload: Record<string, unknown>,
-  mockTouchStep?: "1/2" | "2/2"
-): void {
-  if (!IS_DEV) return;
-  const tag = mockTouchStep
-    ? `[AUTO MOCK TOUCH ${mockTouchStep}]`
-    : "[nelis-audio]";
-  console.debug(tag, payload);
-}
 
 function getDefaultAudioContextFactory(): (() => AudioContextLike | null) | null {
   if (typeof window === "undefined") return null;
   const win = window as Window & {
     webkitAudioContext?: new () => AudioContextLike;
   };
-  const Ctor = (window.AudioContext as unknown as new () => AudioContextLike) ??
+  const Ctor =
+    (window.AudioContext as unknown as new () => AudioContextLike) ??
     win.webkitAudioContext ??
     null;
   if (!Ctor) return null;
@@ -144,11 +177,11 @@ function detectTransientOffsetSec(buffer: AudioBufferLike): number {
 }
 
 /**
- * Shared Web Audio API sound-effects manager (with HTMLAudio fallback) supporting:
- * - Single shared AudioContext across all story scenes
- * - Synchronous resume() + silent buffer prime within the original user gesture
- * - Bounded pending playback preservation so the first interaction never drops its sound
- * - Recovery across suspended/interrupted states, stuck resume promises, and background tabs
+ * Shared Web Audio API sound-effects manager handling opening typing keys and
+ * the combined 5-second Stargazer awakening sequence over one shared AudioContext:
+ * - Never allows untrusted events to poison trusted resume() or silent priming
+ * - Retries transient fetch or decodeAudioData failures cleanly without permanent cache poisoning
+ * - Guarantees masterGain & single-use AudioBufferSourceNode hygiene across replays & tabs
  */
 export class TypingAudioEngine {
   private readonly src: string;
@@ -157,6 +190,8 @@ export class TypingAudioEngine {
   private readonly awakeningVolume: number;
   private readonly minIntervalMs: number;
   private readonly maxTransientSec: number;
+  private readonly diagnosticsEnabled: boolean;
+  private readonly onDiagnostic?: (entry: AudioDiagnosticEntry) => void;
   private readonly contextFactory: (() => AudioContextLike | null) | null;
   private readonly fetchFn:
     | ((input: string) => Promise<{
@@ -169,30 +204,35 @@ export class TypingAudioEngine {
   private masterGain: GainNodeLike | null = null;
   private silentPrimeDone = false;
 
-  // Resume promise tracking + recovery for stuck promises
+  // Resume promise tracking isolated by trust level + recovery for stalled promises
   private resumePromise: Promise<void> | null = null;
   private resumeStartedAtMs = 0;
-  private lastCorrelatedEventId = 0;
+  private resumeFromTrusted = false;
+  private nextRequestId = 1;
 
   // Bounded pending playback requests preserved while context wakes from suspended
   private pendingTypingRequest: {
     requestedAtMs: number;
-    eventId: number;
+    requestId: number;
+    triggerSource: TriggerSource;
   } | null = null;
   private pendingAwakeningRequest: {
     sessionId: number;
     startedAtMs: number;
-    eventId: number;
+    requestId: number;
+    isTrusted: boolean;
   } | null = null;
 
-  // Typing key buffer & voices
+  // Typing key buffer & voices (rawBytes cached only when fetch succeeded)
   private decodedBuffer: AudioBufferLike | null = null;
   private transientOffsetSec = 0;
   private rawFetchPromise: Promise<ArrayBuffer | null> | null = null;
   private decodePromise: Promise<AudioBufferLike | null> | null = null;
   private activeVoices: Array<{
+    requestId: number;
     source: AudioBufferSourceNodeLike;
     gain: GainNodeLike;
+    individualGain: number;
   }> = [];
 
   // Combined 5s Stargazer awakening buffer & continuous playback state
@@ -200,15 +240,17 @@ export class TypingAudioEngine {
   private rawAwakeningFetchPromise: Promise<ArrayBuffer | null> | null = null;
   private decodeAwakeningPromise: Promise<AudioBufferLike | null> | null = null;
   private awakeningVoice: {
+    requestId: number;
     source: AudioBufferSourceNodeLike;
     gain: GainNodeLike;
+    individualGain: number;
   } | null = null;
   private awakeningFallbackEl: HTMLAudioElement | null = null;
   private awakeningCancelTimer: number | null = null;
   private awakeningState: AwakeningPlaybackState = "idle";
   private awakeningSessionId = 0;
 
-  // Fallback HTMLAudio pool if Web Audio API cannot initialize/decode
+  // Fallback HTMLAudio pool ONLY when Web Audio AudioContext API is completely unavailable
   private fallbackPool: HTMLAudioElement[] | null = null;
   private fallbackCursor = 0;
   private useFallback = false;
@@ -226,6 +268,9 @@ export class TypingAudioEngine {
     this.awakeningVolume = options.awakeningVolume ?? DEFAULT_AWAKENING_VOLUME;
     this.minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
     this.maxTransientSec = options.maxTransientSec ?? DEFAULT_MAX_TRANSIENT_SEC;
+    this.diagnosticsEnabled =
+      options.diagnosticsEnabled ?? DEFAULT_DIAGNOSTICS_ENABLED;
+    this.onDiagnostic = options.onDiagnostic;
     this.contextFactory =
       options.audioContextFactory ?? getDefaultAudioContextFactory();
     this.fetchFn =
@@ -234,6 +279,40 @@ export class TypingAudioEngine {
         ? (input: string) => window.fetch(input)
         : null);
     this.enabled = options.initialEnabled ?? readStoredSoundEnabled();
+
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "engine",
+      triggerSource: "page-load",
+      isTrusted: false,
+      outcome: "lifecycle",
+      contextStateBefore: "uninitialized",
+      contextStateAfter: "uninitialized",
+      resumeCalled: false,
+      bufferDecoded: false,
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: null,
+      lifecycleEvent: "init",
+      detail: { enabled: this.enabled },
+    });
+  }
+
+  private emitDiag(
+    partial: Omit<AudioDiagnosticEntry, "timestamp"> & { timestamp?: number }
+  ): void {
+    const entry: AudioDiagnosticEntry = {
+      timestamp: partial.timestamp ?? Date.now(),
+      ...partial,
+    };
+    this.onDiagnostic?.(entry);
+    if (!this.diagnosticsEnabled) return;
+
+    const prefix = entry.mockTouchStep
+      ? `[AUDIO-DIAG] [AUTO MOCK TOUCH ${entry.mockTouchStep}]`
+      : "[AUDIO-DIAG]";
+    console.debug(prefix, entry);
   }
 
   public isEnabled(): boolean {
@@ -245,34 +324,69 @@ export class TypingAudioEngine {
   }
 
   public isAudioUnlocked(): boolean {
-    return this.unlocked && this.audioCtx?.state === "running";
+    return this.useFallback
+      ? this.unlocked
+      : this.unlocked && this.audioCtx?.state === "running";
   }
 
   public getContextState(): string {
-    return this.audioCtx?.state ?? "uninitialized";
+    return this.audioCtx?.state ?? (this.useFallback ? "fallback" : "uninitialized");
   }
 
   public getAwakeningState(): AwakeningPlaybackState {
     return this.awakeningState;
   }
 
-  /** Preloads both SFX resources once in the background without autoplay. */
+  public getMasterGainValue(): number | null {
+    return this.masterGain ? this.masterGain.gain.value : null;
+  }
+
+  /** Preloads both SFX assets cleanly; clears failed fetch promises so later retries succeed. */
   public preload(): void {
     if (this.disposed) return;
+
     if (this.fetchFn) {
       if (!this.rawFetchPromise) {
-        this.rawFetchPromise = this.fetchFn(this.src)
-          .then((res) => (res.ok ? res.arrayBuffer() : null))
-          .catch(() => null);
+        const fetchTask = this.fetchFn(this.src)
+          .then((res) => {
+            if (!res.ok) {
+              if (this.rawFetchPromise === fetchTask) {
+                this.rawFetchPromise = null;
+              }
+              return null;
+            }
+            return res.arrayBuffer();
+          })
+          .catch(() => {
+            if (this.rawFetchPromise === fetchTask) {
+              this.rawFetchPromise = null;
+            }
+            return null;
+          });
+        this.rawFetchPromise = fetchTask;
       }
+
       if (!this.rawAwakeningFetchPromise) {
-        this.rawAwakeningFetchPromise = this.fetchFn(this.awakeningSrc)
-          .then((res) => (res.ok ? res.arrayBuffer() : null))
-          .catch(() => null);
+        const awakeTask = this.fetchFn(this.awakeningSrc)
+          .then((res) => {
+            if (!res.ok) {
+              if (this.rawAwakeningFetchPromise === awakeTask) {
+                this.rawAwakeningFetchPromise = null;
+              }
+              return null;
+            }
+            return res.arrayBuffer();
+          })
+          .catch(() => {
+            if (this.rawAwakeningFetchPromise === awakeTask) {
+              this.rawAwakeningFetchPromise = null;
+            }
+            return null;
+          });
+        this.rawAwakeningFetchPromise = awakeTask;
       }
     }
 
-    // Warm AudioContext allocation & decoding in background (never fakes unlock state)
     if (this.enabled && !this.audioCtx && this.contextFactory) {
       try {
         if (this.ensureAudioContextInitialized()) {
@@ -280,15 +394,15 @@ export class TypingAudioEngine {
           if (ctx && ctx.state === "running") {
             this.unlocked = true;
           }
-          if (!this.decodePromise) {
+          if (!this.decodedBuffer && !this.decodePromise) {
             this.decodePromise = this.loadAndDecodeTypingBuffer();
           }
-          if (!this.decodeAwakeningPromise) {
+          if (!this.awakeningBuffer && !this.decodeAwakeningPromise) {
             this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
           }
         }
       } catch {
-        // Ignore restrictions before user gesture
+        // Ignore browser autoplay restrictions prior to gesture
       }
     }
   }
@@ -296,11 +410,86 @@ export class TypingAudioEngine {
   private handleContextStateChange = (): void => {
     if (this.disposed || !this.audioCtx) return;
     const state = this.audioCtx.state;
+    const prevUnlocked = this.unlocked;
     this.unlocked = state === "running";
-    if (state === "running") {
+
+    // When suspended or interrupted (lock-screen/tab switch), allow fresh priming on next tap
+    if (state === "suspended" || state === "interrupted") {
+      this.silentPrimeDone = false;
+    }
+
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "context",
+      triggerSource: "lifecycle",
+      isTrusted: false,
+      outcome: "lifecycle",
+      contextStateBefore: prevUnlocked ? "running" : "non-running",
+      contextStateAfter: state,
+      resumeCalled: false,
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      lifecycleEvent: `statechange:${state}`,
+    });
+
+    if (state === "running" && this.enabled) {
+      this.syncMasterGain(1);
       this.flushPendingRequests("statechange");
     }
   };
+
+  /** Syncs context unlock status when returning from a background tab without faking autoplay. */
+  public handleVisibilityChange(hidden: boolean): void {
+    if (this.disposed) return;
+
+    const ctxState = this.getContextState();
+    if (hidden) {
+      this.stopActiveVoices();
+      this.emitDiag({
+        requestId: this.nextRequestId++,
+        assetName: "lifecycle",
+        triggerSource: "lifecycle",
+        isTrusted: false,
+        outcome: "lifecycle",
+        contextStateBefore: ctxState,
+        contextStateAfter: ctxState,
+        resumeCalled: false,
+        bufferDecoded: Boolean(this.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        lifecycleEvent: "visibilitychange:hidden",
+      });
+      return;
+    }
+
+    if (this.audioCtx) {
+      this.unlocked = this.audioCtx.state === "running";
+      if (!this.unlocked) {
+        this.silentPrimeDone = false;
+      }
+    }
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "lifecycle",
+      triggerSource: "lifecycle",
+      isTrusted: false,
+      outcome: "lifecycle",
+      contextStateBefore: ctxState,
+      contextStateAfter: this.getContextState(),
+      resumeCalled: false,
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      lifecycleEvent: "visibilitychange:visible",
+    });
+  }
 
   private ensureAudioContextInitialized(): boolean {
     if (this.useFallback) return false;
@@ -333,11 +522,21 @@ export class TypingAudioEngine {
   }
 
   /**
-   * Fires a genuinely silent 1-sample buffer source synchronously inside the trusted
-   * user-gesture call stack to satisfy strict WebKit/iOS Safari priming rules.
+   * Fires a genuinely silent 1-sample buffer prime inside a gesture stack.
+   * Marks `silentPrimeDone` ONLY if context actually reached running or priming succeeded on trusted gesture.
    */
-  private triggerSilentPrimeSync(ctx: AudioContextLike): void {
-    if (this.silentPrimeDone || !this.masterGain) return;
+  private triggerSilentPrimeSync(
+    ctx: AudioContextLike,
+    isTrusted: boolean
+  ): void {
+    if ((this.silentPrimeDone && ctx.state === "running") || !this.masterGain) {
+      return;
+    }
+    if (!isTrusted && ctx.state !== "running") {
+      // Do not consume silentPrimeDone during an untrusted diagnostic dispatch
+      return;
+    }
+
     try {
       const primeBuffer = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
       primeBuffer.getChannelData(0)[0] = 0;
@@ -356,47 +555,53 @@ export class TypingAudioEngine {
         }
       };
       src.start(0);
-      this.silentPrimeDone = true;
+      if (isTrusted && ctx.state === "running") {
+        this.silentPrimeDone = true;
+      }
     } catch {
-      // Non-fatal if priming fails while suspended
+      // Non-fatal if browser blocks node start while suspended
     }
   }
 
   /**
-   * Must be called synchronously inside a trusted user gesture (`pointerdown`,
-   * `pointerup`, `click`, `touchstart`, `keydown`). Initiates `resume()` and
-   * silent priming synchronously without any preceding `await`.
+   * Synchronously attempts AudioContext resume + silent prime within a gesture handler.
+   * Trusted real-user gestures (`isTrusted === true`) are never blocked by an earlier
+   * untrusted mock `resume()` promise.
    */
   public unlockSyncFromGesture(
     meta: Partial<GestureDiagnosticsContext> = {}
   ): Promise<boolean> {
-    const eventId = meta.eventId ?? ++this.lastCorrelatedEventId;
-    const mockStep = meta.mockTouchStep;
-    const baseDiag: Record<string, unknown> = {
-      eventId,
-      eventType: meta.eventType ?? "unknown",
-      pointerType: meta.pointerType ?? "unknown",
-      isTrusted: meta.isTrusted ?? false,
-      internalHandlerReceived: meta.internalHandlerReceived ?? true,
-      preferenceEnabled: this.enabled,
-    };
-    if (meta.clientX !== undefined && meta.clientY !== undefined) {
-      baseDiag.coordinates = { x: meta.clientX, y: meta.clientY };
-    }
-    if (meta.targetElement) {
-      baseDiag.targetElement = meta.targetElement;
-    }
+    const requestId = meta.eventId ?? this.nextRequestId++;
+    const isTrusted = meta.isTrusted ?? false;
+    const triggerSource: TriggerSource =
+      meta.triggerSource ??
+      (meta.mockTouchStep
+        ? "mock-touch"
+        : meta.pointerType === "touch"
+          ? "touch"
+          : meta.pointerType === "keyboard"
+            ? "keyboard"
+            : "pointer");
 
     if (this.disposed || !this.enabled) {
-      logAudioDebug(
-        {
-          ...baseDiag,
-          resumeAttempted: false,
-          audiblePlaybackPermitted: false,
-          skippedReason: "disabled-or-disposed",
-        },
-        mockStep
-      );
+      this.emitDiag({
+        requestId,
+        assetName: "unlock",
+        triggerSource,
+        isTrusted,
+        outcome: "rejected",
+        contextStateBefore: this.getContextState(),
+        contextStateAfter: this.getContextState(),
+        resumeCalled: false,
+        resumeOutcome: "none",
+        bufferDecoded: Boolean(this.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        mockTouchStep: meta.mockTouchStep,
+        detail: { reason: "disabled-or-disposed" },
+      });
       return Promise.resolve(false);
     }
 
@@ -404,125 +609,176 @@ export class TypingAudioEngine {
 
     const hasWebAudio = this.ensureAudioContextInitialized();
     if (!hasWebAudio || !this.audioCtx) {
-      this.unlocked = true;
-      this.flushPendingRequests("fallback-unlock");
-      logAudioDebug(
-        {
-          ...baseDiag,
-          contextStateBefore: "fallback",
-          contextStateAfter: "fallback",
-          resumeAttempted: false,
-          audiblePlaybackPermitted: true,
-        },
-        mockStep
-      );
-      return Promise.resolve(true);
+      this.unlocked = isTrusted;
+      if (this.unlocked) {
+        this.flushPendingRequests("fallback-unlock");
+      }
+      this.emitDiag({
+        requestId,
+        assetName: "unlock",
+        triggerSource,
+        isTrusted,
+        outcome: this.unlocked ? "accepted" : "rejected",
+        contextStateBefore: "fallback",
+        contextStateAfter: "fallback",
+        resumeCalled: false,
+        resumeOutcome: "none",
+        bufferDecoded: false,
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: null,
+        mockTouchStep: meta.mockTouchStep,
+      });
+      return Promise.resolve(this.unlocked);
     }
 
     const ctx = this.audioCtx;
     const stateBefore = ctx.state;
 
-    // Reset stuck resume promise if previous resume stalled past threshold
-    if (
-      this.resumePromise &&
-      performance.now() - this.resumeStartedAtMs > RESUME_STUCK_TIMEOUT_MS
-    ) {
+    // Ensure decode retries if a prior preload decode failed cleanly
+    if (!this.decodedBuffer && !this.decodePromise) {
+      this.decodePromise = this.loadAndDecodeTypingBuffer();
+    }
+    if (!this.awakeningBuffer && !this.decodeAwakeningPromise) {
+      this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
+    }
+
+    // Clear stalled resume OR supersede an earlier untrusted mock resume when a real trusted gesture arrives
+    const isStaleResume =
+      this.resumePromise !== null &&
+      performance.now() - this.resumeStartedAtMs > RESUME_STUCK_TIMEOUT_MS;
+    const supersededByTrusted =
+      this.resumePromise !== null && isTrusted && !this.resumeFromTrusted;
+
+    if (isStaleResume || supersededByTrusted) {
       this.resumePromise = null;
     }
 
-    // Synchronously prime + call resume() inside this user-gesture call stack
-    this.triggerSilentPrimeSync(ctx);
-    let resumeCalledSync = false;
+    this.triggerSilentPrimeSync(ctx, isTrusted);
 
     if (ctx.state === "running") {
       this.unlocked = true;
       this.syncMasterGain(1);
-      if (!this.decodePromise) {
-        this.decodePromise = this.loadAndDecodeTypingBuffer();
-      }
-      if (!this.decodeAwakeningPromise) {
-        this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
-      }
       this.flushPendingRequests("already-running");
-      logAudioDebug(
-        {
-          ...baseDiag,
-          contextStateBefore: stateBefore,
-          contextStateAfter: ctx.state,
-          resumeAttempted: false,
-          audiblePlaybackPermitted: true,
+      this.emitDiag({
+        requestId,
+        assetName: "unlock",
+        triggerSource,
+        isTrusted,
+        outcome: "accepted",
+        contextStateBefore: stateBefore,
+        contextStateAfter: ctx.state,
+        resumeCalled: false,
+        resumeOutcome: "none",
+        bufferDecoded: Boolean(this.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        mockTouchStep: meta.mockTouchStep,
+        detail: {
+          coordinates:
+            meta.clientX !== undefined && meta.clientY !== undefined
+              ? { x: meta.clientX, y: meta.clientY }
+              : undefined,
+          targetElement: meta.targetElement,
         },
-        mockStep
-      );
+      });
       return Promise.resolve(true);
     }
 
+    let resumeCalledNow = false;
     if (!this.resumePromise) {
       this.resumeStartedAtMs = performance.now();
-      resumeCalledSync = true;
+      this.resumeFromTrusted = isTrusted;
+      resumeCalledNow = true;
       try {
-        this.resumePromise = ctx
+        const currentAttempt = ctx
           .resume()
           .then(() => {
-            this.resumePromise = null;
+            if (this.resumePromise === currentAttempt) {
+              this.resumePromise = null;
+            }
             if (this.disposed) return;
+
+            // Reflect actual browser AudioContext state (never assume running)
             const runningNow = ctx.state === "running";
             this.unlocked = runningNow;
-            logAudioDebug(
-              {
-                ...baseDiag,
-                contextStateBefore: stateBefore,
-                contextStateAfter: ctx.state,
-                resumeAttempted: true,
-                resumeOutcome: "resolved",
-                audiblePlaybackPermitted: runningNow,
-              },
-              mockStep
-            );
+
             if (runningNow && this.enabled) {
               this.syncMasterGain(1);
+              if (isTrusted) {
+                this.silentPrimeDone = true;
+              }
               this.flushPendingRequests("resume-resolved");
             }
+
+            this.emitDiag({
+              requestId,
+              assetName: "unlock",
+              triggerSource,
+              isTrusted,
+              outcome: runningNow ? "accepted" : "rejected",
+              contextStateBefore: stateBefore,
+              contextStateAfter: ctx.state,
+              resumeCalled: true,
+              resumeOutcome: "resolved",
+              bufferDecoded: Boolean(this.decodedBuffer),
+              freshSourceCreated: false,
+              sourceStarted: false,
+              individualGain: null,
+              masterGain: this.getMasterGainValue(),
+              mockTouchStep: meta.mockTouchStep,
+            });
           })
           .catch(() => {
-            this.resumePromise = null;
-            this.unlocked = false;
-            logAudioDebug(
-              {
-                ...baseDiag,
-                contextStateBefore: stateBefore,
-                contextStateAfter: ctx.state,
-                resumeAttempted: true,
-                resumeOutcome: "rejected",
-                audiblePlaybackPermitted: false,
-              },
-              mockStep
-            );
+            if (this.resumePromise === currentAttempt) {
+              this.resumePromise = null;
+            }
+            this.unlocked = ctx.state === "running";
+            this.emitDiag({
+              requestId,
+              assetName: "unlock",
+              triggerSource,
+              isTrusted,
+              outcome: "rejected",
+              contextStateBefore: stateBefore,
+              contextStateAfter: ctx.state,
+              resumeCalled: true,
+              resumeOutcome: "rejected",
+              bufferDecoded: Boolean(this.decodedBuffer),
+              freshSourceCreated: false,
+              sourceStarted: false,
+              individualGain: null,
+              masterGain: this.getMasterGainValue(),
+              mockTouchStep: meta.mockTouchStep,
+            });
           });
+        this.resumePromise = currentAttempt;
       } catch {
         this.resumePromise = null;
         this.unlocked = false;
       }
     }
 
-    if (!this.decodePromise) {
-      this.decodePromise = this.loadAndDecodeTypingBuffer();
-    }
-    if (!this.decodeAwakeningPromise) {
-      this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
-    }
-
-    logAudioDebug(
-      {
-        ...baseDiag,
-        contextStateBefore: stateBefore,
-        contextStateAfter: ctx.state,
-        resumeAttempted: true,
-        resumeCalledSync,
-        audiblePlaybackPermitted: (ctx.state as string) === "running",
-      },
-      mockStep
-    );
+    this.emitDiag({
+      requestId,
+      assetName: "unlock",
+      triggerSource,
+      isTrusted,
+      outcome: resumeCalledNow ? "queued" : "accepted",
+      contextStateBefore: stateBefore,
+      contextStateAfter: ctx.state,
+      resumeCalled: resumeCalledNow,
+      resumeOutcome: "pending",
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      mockTouchStep: meta.mockTouchStep,
+    });
 
     if (this.resumePromise) {
       return this.resumePromise.then(() => this.isAudioUnlocked());
@@ -537,7 +793,7 @@ export class TypingAudioEngine {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setValueAtTime(target, now);
     } catch {
-      // Ignore gain error
+      // Ignore gain scheduling error
     }
   }
 
@@ -548,12 +804,15 @@ export class TypingAudioEngine {
       return;
     }
 
-    // 1. Flush preserved awakening hold first so first touch never drops its 5s clip
+    this.syncMasterGain(1);
+
+    // 1. Flush preserved awakening hold once (never double-start if voice already created)
     if (this.pendingAwakeningRequest) {
       const req = this.pendingAwakeningRequest;
       this.pendingAwakeningRequest = null;
 
       if (
+        !this.awakeningVoice &&
         this.awakeningState !== "idle" &&
         this.awakeningSessionId === req.sessionId
       ) {
@@ -567,42 +826,41 @@ export class TypingAudioEngine {
               this.awakeningBuffer,
               elapsedSec,
               req.sessionId,
-              req.eventId
+              req.requestId,
+              reason
             );
-            logAudioDebug({
-              eventId: req.eventId,
-              pendingConsumed: "awakening",
-              reason,
-            });
           } else {
             this.awakeningState = "idle";
           }
         } else {
-          // Wait for awakening decode to resolve, then play at elapsed offset
-          this.waitForAwakeningDecodeAndPlay(req.startedAtMs, req.sessionId, req.eventId);
+          this.waitForAwakeningDecodeAndPlay(
+            req.startedAtMs,
+            req.sessionId,
+            req.requestId
+          );
         }
       }
     }
 
-    // 2. Flush only a fresh single pending typing keypress (never burst stale chars)
+    // 2. Flush only at most one fresh pending typing sound (discard stale chars >220ms)
     if (this.pendingTypingRequest) {
       const req = this.pendingTypingRequest;
       this.pendingTypingRequest = null;
       const ageMs = performance.now() - req.requestedAtMs;
       if (ageMs <= MAX_PENDING_TYPING_AGE_MS && this.decodedBuffer) {
-        this.startTypingKeySource(this.decodedBuffer, req.eventId);
-        logAudioDebug({
-          eventId: req.eventId,
-          pendingConsumed: "typing",
-          reason,
-        });
+        this.startTypingKeySource(
+          this.decodedBuffer,
+          req.requestId,
+          req.triggerSource,
+          reason
+        );
       }
     }
   }
 
   /**
    * Toggles global audio preference synchronously inside a user gesture.
-   * Muting stops all active sounds and clears any queued playback immediately.
+   * Muting stops all active voices immediately and zeros masterGain.
    */
   public setEnabledFromGesture(
     shouldEnable: boolean,
@@ -618,48 +876,82 @@ export class TypingAudioEngine {
       this.stopActiveVoices();
       this.stopAwakeningImmediate();
       this.syncMasterGain(0);
+      this.emitDiag({
+        requestId: meta.eventId ?? this.nextRequestId++,
+        assetName: "toggle",
+        triggerSource: "toggle",
+        isTrusted: meta.isTrusted ?? true,
+        outcome: "lifecycle",
+        contextStateBefore: this.getContextState(),
+        contextStateAfter: this.getContextState(),
+        resumeCalled: false,
+        bufferDecoded: Boolean(this.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        lifecycleEvent: "mute:on",
+      });
       return Promise.resolve(false);
     }
 
-    return this.unlockSyncFromGesture(meta);
+    this.syncMasterGain(1);
+    return this.unlockSyncFromGesture({
+      ...meta,
+      triggerSource: meta.triggerSource ?? "toggle",
+    });
   }
 
   private async loadAndDecodeTypingBuffer(): Promise<AudioBufferLike | null> {
-    try {
-      this.preload();
-      const raw = await this.rawFetchPromise;
-      if (!raw || !this.audioCtx || this.disposed) {
+    const task = (async (): Promise<AudioBufferLike | null> => {
+      try {
+        this.preload();
+        const raw = await this.rawFetchPromise;
+        if (!raw || !this.audioCtx || this.disposed) {
+          return null;
+        }
+        const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
+        if (this.disposed) return null;
+        this.decodedBuffer = decoded;
+        this.transientOffsetSec = detectTransientOffsetSec(decoded);
+        this.flushPendingRequests("typing-decoded");
+        return decoded;
+      } catch {
         return null;
       }
-      const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
-      if (this.disposed) return null;
-      this.decodedBuffer = decoded;
-      this.transientOffsetSec = detectTransientOffsetSec(decoded);
-      // If a fresh keypress was queued right before decode finished on running ctx, consume it
-      this.flushPendingRequests("typing-decoded");
-      return decoded;
-    } catch {
-      this.initFallbackPool();
-      this.useFallback = true;
-      return null;
+    })();
+
+    const result = await task;
+    // Never poison decode cache if fetch or decode failed transiently
+    if (!result && this.decodePromise) {
+      this.decodePromise = null;
     }
+    return result;
   }
 
   private async loadAndDecodeAwakeningBuffer(): Promise<AudioBufferLike | null> {
-    try {
-      this.preload();
-      const raw = await this.rawAwakeningFetchPromise;
-      if (!raw || !this.audioCtx || this.disposed) {
+    const task = (async (): Promise<AudioBufferLike | null> => {
+      try {
+        this.preload();
+        const raw = await this.rawAwakeningFetchPromise;
+        if (!raw || !this.audioCtx || this.disposed) {
+          return null;
+        }
+        const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
+        if (this.disposed) return null;
+        this.awakeningBuffer = decoded;
+        this.flushPendingRequests("awakening-decoded");
+        return decoded;
+      } catch {
         return null;
       }
-      const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
-      if (this.disposed) return null;
-      this.awakeningBuffer = decoded;
-      this.flushPendingRequests("awakening-decoded");
-      return decoded;
-    } catch {
-      return null;
+    })();
+
+    const result = await task;
+    if (!result && this.decodeAwakeningPromise) {
+      this.decodeAwakeningPromise = null;
     }
+    return result;
   }
 
   private initFallbackPool(): void {
@@ -680,15 +972,17 @@ export class TypingAudioEngine {
     let rate = 0.96 + Math.random() * 0.08;
     if (Math.abs(rate - this.lastRate) < 0.015) {
       rate =
-        rate >= 1 ? 0.965 + Math.random() * 0.02 : 1.015 + Math.random() * 0.025;
+        rate >= 1
+          ? 0.965 + Math.random() * 0.02
+          : 1.015 + Math.random() * 0.025;
     }
     this.lastRate = rate;
     return rate;
   }
 
   /**
-   * Plays a delicate key click synchronized with a revealed visible character,
-   * or holds at most one fresh pending request while context is waking up.
+   * Plays a fresh single-use key sound when a character becomes visible,
+   * preserving at most one fresh request if context or decode is momentarily pending.
    */
   public playKeyPress(meta: Partial<GestureDiagnosticsContext> = {}): void {
     if (this.disposed || !this.enabled) return;
@@ -698,7 +992,8 @@ export class TypingAudioEngine {
       return;
     }
     this.lastPlayedAtMs = nowMs;
-    const eventId = meta.eventId ?? ++this.lastCorrelatedEventId;
+    const requestId = meta.eventId ?? this.nextRequestId++;
+    const triggerSource = meta.triggerSource ?? "typewriter";
 
     if (this.useFallback) {
       if (!this.unlocked) return;
@@ -709,22 +1004,48 @@ export class TypingAudioEngine {
     const ctx = this.audioCtx;
     const buffer = this.decodedBuffer;
 
-    // Preserve at most ONE fresh pending typing sound if context/buffer is waking
+    if (ctx && !buffer && !this.decodePromise) {
+      this.decodePromise = this.loadAndDecodeTypingBuffer();
+    }
+
     if (!ctx || ctx.state !== "running" || !buffer) {
       this.pendingTypingRequest = {
         requestedAtMs: nowMs,
-        eventId,
+        requestId,
+        triggerSource,
       };
+      this.emitDiag({
+        requestId,
+        assetName: "typing-key.mp3",
+        triggerSource,
+        isTrusted: false,
+        outcome: "queued",
+        contextStateBefore: ctx?.state ?? "uninitialized",
+        contextStateAfter: ctx?.state ?? "uninitialized",
+        resumeCalled: false,
+        bufferDecoded: Boolean(buffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+      });
       return;
     }
 
-    this.startTypingKeySource(buffer, eventId);
+    this.startTypingKeySource(buffer, requestId, triggerSource, "immediate");
   }
 
-  private startTypingKeySource(buffer: AudioBufferLike, eventId: number): void {
+  private startTypingKeySource(
+    buffer: AudioBufferLike,
+    requestId: number,
+    triggerSource: TriggerSource,
+    detailReason: string
+  ): void {
     const ctx = this.audioCtx;
     const master = this.masterGain;
     if (!ctx || !master || ctx.state !== "running" || !this.enabled) return;
+
+    this.syncMasterGain(1);
 
     try {
       while (this.activeVoices.length >= MAX_CONCURRENT_VOICES) {
@@ -758,7 +1079,12 @@ export class TypingAudioEngine {
       source.connect(voiceGain);
       voiceGain.connect(master);
 
-      const entry = { source, gain: voiceGain };
+      const entry = {
+        requestId,
+        source,
+        gain: voiceGain,
+        individualGain: peakGain,
+      };
       this.activeVoices.push(entry);
 
       source.onended = () => {
@@ -772,10 +1098,43 @@ export class TypingAudioEngine {
         } catch {
           // Ignore cleanup errors on already-disconnected nodes
         }
+        this.emitDiag({
+          requestId,
+          assetName: "typing-key.mp3",
+          triggerSource,
+          isTrusted: false,
+          outcome: "completed",
+          contextStateBefore: ctx.state,
+          contextStateAfter: ctx.state,
+          resumeCalled: false,
+          bufferDecoded: true,
+          freshSourceCreated: false,
+          sourceStarted: true,
+          individualGain: peakGain,
+          masterGain: this.getMasterGainValue(),
+          sourceLifecycle: "ended",
+        });
       };
 
       source.start(now, this.transientOffsetSec, playSec + 0.01);
-      logAudioDebug({ eventId, sourceStarted: "typing-key" });
+
+      this.emitDiag({
+        requestId,
+        assetName: "typing-key.mp3",
+        triggerSource,
+        isTrusted: false,
+        outcome: "accepted",
+        contextStateBefore: ctx.state,
+        contextStateAfter: ctx.state,
+        resumeCalled: false,
+        bufferDecoded: true,
+        freshSourceCreated: true,
+        sourceStarted: true,
+        individualGain: peakGain,
+        masterGain: this.getMasterGainValue(),
+        sourceLifecycle: "started",
+        detail: { reason: detailReason },
+      });
     } catch {
       // Never allow audio failures to interrupt storytelling
     }
@@ -783,19 +1142,42 @@ export class TypingAudioEngine {
 
   /**
    * Starts the continuous 5-second combined energy-transfer & bouquet chime recording
-   * from time zero on touch-and-hold / keyboard activation. Preserves the request cleanly
-   * if AudioContext is still resuming on this first tap.
+   * on a genuine hold/keyboard gesture. Preserves playback smoothly if context resumes asynchronously.
    */
   public beginAwakeningHoldFromGesture(
     meta: Partial<GestureDiagnosticsContext> = {}
   ): void {
-    const eventId = meta.eventId ?? ++this.lastCorrelatedEventId;
+    const requestId = meta.eventId ?? this.nextRequestId++;
+    const isTrusted = meta.isTrusted ?? true;
+    const triggerSource: TriggerSource =
+      meta.triggerSource ??
+      (meta.pointerType === "touch"
+        ? "touch"
+        : meta.pointerType === "keyboard"
+          ? "keyboard"
+          : "pointer");
+
     if (this.disposed || !this.enabled) {
       return;
     }
 
     if (this.awakeningState !== "idle") {
-      logAudioDebug({ eventId, duplicateIgnored: "awakening-already-active" });
+      this.emitDiag({
+        requestId,
+        assetName: "energy-transfer.mp3",
+        triggerSource,
+        isTrusted,
+        outcome: "rejected",
+        contextStateBefore: this.getContextState(),
+        contextStateAfter: this.getContextState(),
+        resumeCalled: false,
+        bufferDecoded: Boolean(this.awakeningBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        detail: { reason: "awakening-already-active" },
+      });
       return;
     }
 
@@ -809,12 +1191,12 @@ export class TypingAudioEngine {
       this.awakeningCancelTimer = null;
     }
 
-    // Unlock/prime synchronously inside this exact user gesture stack
     void this.unlockSyncFromGesture({
-      eventId,
+      eventId: requestId,
       eventType: meta.eventType ?? "awakening-pointerdown",
       pointerType: meta.pointerType ?? "unknown",
-      isTrusted: meta.isTrusted ?? true,
+      triggerSource,
+      isTrusted,
     });
 
     if (this.useFallback) {
@@ -824,23 +1206,48 @@ export class TypingAudioEngine {
 
     const ctx = this.audioCtx;
     if (!ctx || ctx.state !== "running") {
-      // Context is still waking asynchronously; retain request cleanly so it starts once running
-      this.pendingAwakeningRequest = { sessionId, startedAtMs, eventId };
+      this.pendingAwakeningRequest = {
+        sessionId,
+        startedAtMs,
+        requestId,
+        isTrusted,
+      };
+      this.emitDiag({
+        requestId,
+        assetName: "energy-transfer.mp3",
+        triggerSource,
+        isTrusted,
+        outcome: "queued",
+        contextStateBefore: ctx?.state ?? "uninitialized",
+        contextStateAfter: ctx?.state ?? "uninitialized",
+        resumeCalled: true,
+        bufferDecoded: Boolean(this.awakeningBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+      });
       return;
     }
 
     if (this.awakeningBuffer) {
-      this.startAwakeningBufferSource(this.awakeningBuffer, 0, sessionId, eventId);
+      this.startAwakeningBufferSource(
+        this.awakeningBuffer,
+        0,
+        sessionId,
+        requestId,
+        "immediate"
+      );
       return;
     }
 
-    this.waitForAwakeningDecodeAndPlay(startedAtMs, sessionId, eventId);
+    this.waitForAwakeningDecodeAndPlay(startedAtMs, sessionId, requestId);
   }
 
   private waitForAwakeningDecodeAndPlay(
     startedAtMs: number,
     sessionId: number,
-    eventId: number
+    requestId: number
   ): void {
     if (!this.decodeAwakeningPromise) {
       this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
@@ -850,6 +1257,7 @@ export class TypingAudioEngine {
       if (
         this.disposed ||
         !this.enabled ||
+        this.awakeningVoice ||
         this.awakeningSessionId !== sessionId ||
         this.awakeningState === "idle"
       ) {
@@ -863,8 +1271,12 @@ export class TypingAudioEngine {
 
       const ctx = this.audioCtx;
       if (!ctx || ctx.state !== "running") {
-        // Still waiting for context resume -> re-queue cleanly
-        this.pendingAwakeningRequest = { sessionId, startedAtMs, eventId };
+        this.pendingAwakeningRequest = {
+          sessionId,
+          startedAtMs,
+          requestId,
+          isTrusted: true,
+        };
         return;
       }
 
@@ -874,7 +1286,13 @@ export class TypingAudioEngine {
         return;
       }
 
-      this.startAwakeningBufferSource(buffer, elapsedSec, sessionId, eventId);
+      this.startAwakeningBufferSource(
+        buffer,
+        elapsedSec,
+        sessionId,
+        requestId,
+        "post-decode"
+      );
     });
   }
 
@@ -882,7 +1300,8 @@ export class TypingAudioEngine {
     buffer: AudioBufferLike,
     offsetSec: number,
     sessionId: number,
-    eventId: number
+    requestId: number,
+    detailReason: string
   ): void {
     const ctx = this.audioCtx;
     const master = this.masterGain;
@@ -896,6 +1315,7 @@ export class TypingAudioEngine {
       return;
     }
 
+    this.syncMasterGain(1);
     this.stopAwakeningNodesOnly();
 
     try {
@@ -912,7 +1332,12 @@ export class TypingAudioEngine {
       source.connect(voiceGain);
       voiceGain.connect(master);
 
-      this.awakeningVoice = { source, gain: voiceGain };
+      this.awakeningVoice = {
+        requestId,
+        source,
+        gain: voiceGain,
+        individualGain: this.awakeningVolume,
+      };
 
       source.onended = () => {
         if (this.awakeningSessionId === sessionId) {
@@ -927,13 +1352,42 @@ export class TypingAudioEngine {
         } catch {
           // Ignore cleanup errors
         }
+        this.emitDiag({
+          requestId,
+          assetName: "energy-transfer.mp3",
+          triggerSource: "touch",
+          isTrusted: true,
+          outcome: "completed",
+          contextStateBefore: ctx.state,
+          contextStateAfter: ctx.state,
+          resumeCalled: false,
+          bufferDecoded: true,
+          freshSourceCreated: false,
+          sourceStarted: true,
+          individualGain: this.awakeningVolume,
+          masterGain: this.getMasterGainValue(),
+          sourceLifecycle: "ended",
+        });
       };
 
       source.start(now, Math.max(0, offsetSec));
-      logAudioDebug({
-        eventId,
-        sourceStarted: "energy-transfer",
-        offsetSec: Number(offsetSec.toFixed(3)),
+
+      this.emitDiag({
+        requestId,
+        assetName: "energy-transfer.mp3",
+        triggerSource: "touch",
+        isTrusted: true,
+        outcome: "accepted",
+        contextStateBefore: ctx.state,
+        contextStateAfter: ctx.state,
+        resumeCalled: false,
+        bufferDecoded: true,
+        freshSourceCreated: true,
+        sourceStarted: true,
+        individualGain: this.awakeningVolume,
+        masterGain: this.getMasterGainValue(),
+        sourceLifecycle: "started",
+        detail: { reason: detailReason, offsetSec: Number(offsetSec.toFixed(3)) },
       });
     } catch {
       this.playAwakeningFallback();
@@ -964,10 +1418,7 @@ export class TypingAudioEngine {
     }
   }
 
-  /**
-   * Commits the awakening interaction once the hold threshold completes.
-   * After this call, pointer release MUST NOT cancel the remaining continuous playback.
-   */
+  /** Commits awakening playback so finger lift after threshold does not cancel the 5s clip. */
   public commitAwakeningPlayback(): void {
     if (this.disposed) return;
     if (this.awakeningState === "holding") {
@@ -975,15 +1426,13 @@ export class TypingAudioEngine {
     }
   }
 
-  /**
-   * Cancels awakening audio smoothly over ~160ms if pointer is released before activation
-   * succeeds (including cancelling any not-yet-flushed pending awakening request).
-   */
+  /** Smoothly fades out & stops awakening audio if pointer is released early before threshold. */
   public cancelAwakeningHold(): void {
     if (this.disposed || this.awakeningState !== "holding") {
       return;
     }
 
+    const cancelledReqId = this.awakeningVoice?.requestId ?? this.nextRequestId++;
     this.awakeningState = "idle";
     this.awakeningSessionId += 1;
     this.pendingAwakeningRequest = null;
@@ -1000,6 +1449,22 @@ export class TypingAudioEngine {
       } catch {
         // Ignore already-stopped source
       }
+      this.emitDiag({
+        requestId: cancelledReqId,
+        assetName: "energy-transfer.mp3",
+        triggerSource: "touch",
+        isTrusted: true,
+        outcome: "cancelled",
+        contextStateBefore: this.audioCtx.state,
+        contextStateAfter: this.audioCtx.state,
+        resumeCalled: false,
+        bufferDecoded: Boolean(this.awakeningBuffer),
+        freshSourceCreated: false,
+        sourceStarted: true,
+        individualGain: 0.0001,
+        masterGain: this.getMasterGainValue(),
+        sourceLifecycle: "cancelled",
+      });
       return;
     }
 
@@ -1118,9 +1583,44 @@ export class TypingAudioEngine {
   public resetForReplay(): void {
     this.stopActiveVoices();
     this.stopAwakeningImmediate();
+    if (this.enabled) {
+      this.syncMasterGain(1);
+    }
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "lifecycle",
+      triggerSource: "replay",
+      isTrusted: true,
+      outcome: "lifecycle",
+      contextStateBefore: this.getContextState(),
+      contextStateAfter: this.getContextState(),
+      resumeCalled: false,
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      lifecycleEvent: "replay",
+    });
   }
 
   public dispose(): void {
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "engine",
+      triggerSource: "lifecycle",
+      isTrusted: false,
+      outcome: "lifecycle",
+      contextStateBefore: this.getContextState(),
+      contextStateAfter: "closed",
+      resumeCalled: false,
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      lifecycleEvent: "dispose",
+    });
     this.disposed = true;
     this.stopActiveVoices();
     this.stopAwakeningImmediate();
@@ -1140,6 +1640,10 @@ export class TypingAudioEngine {
     this.masterGain = null;
     this.decodedBuffer = null;
     this.awakeningBuffer = null;
+    this.rawFetchPromise = null;
+    this.rawAwakeningFetchPromise = null;
+    this.decodePromise = null;
+    this.decodeAwakeningPromise = null;
     this.fallbackPool = null;
     this.awakeningFallbackEl = null;
   }

@@ -189,8 +189,8 @@ export function StoryExperience() {
     };
 
     const handleVisibility = () => {
+      engine.handleVisibilityChange(document.hidden);
       if (document.hidden) {
-        engine.stopActiveVoices();
         if (!awakeningCommittedRef.current && pointerInputRef.current.isHolding) {
           pointerInputRef.current.isHolding = false;
           activeHoldPointerIdRef.current = null;
@@ -283,7 +283,7 @@ export function StoryExperience() {
   }, [soundEnabled]);
 
   const handleCharacterTyped = useCallback(() => {
-    typingAudioRef.current?.playKeyPress();
+    typingAudioRef.current?.playKeyPress({ triggerSource: "typewriter" });
   }, []);
 
   const graphemes = useMemo(
@@ -551,7 +551,12 @@ export function StoryExperience() {
 
         const audioEngine = typingAudioRef.current;
         if (audioEngine && audioEngine.isEnabled()) {
-          audioEngine.beginAwakeningHoldFromGesture();
+          audioEngine.beginAwakeningHoldFromGesture({
+            eventType: event.type,
+            pointerType: event.pointerType,
+            triggerSource: event.pointerType === "touch" ? "touch" : "pointer",
+            isTrusted: event.isTrusted,
+          });
         }
         return;
       }
@@ -656,7 +661,12 @@ export function StoryExperience() {
 
         const audioEngine = typingAudioRef.current;
         if (audioEngine && audioEngine.isEnabled()) {
-          audioEngine.beginAwakeningHoldFromGesture();
+          audioEngine.beginAwakeningHoldFromGesture({
+            eventType: event.type,
+            pointerType: "keyboard",
+            triggerSource: "keyboard",
+            isTrusted: event.isTrusted,
+          });
           audioEngine.commitAwakeningPlayback();
         }
       }
