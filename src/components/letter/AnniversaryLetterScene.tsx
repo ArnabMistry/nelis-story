@@ -21,6 +21,8 @@ interface AnniversaryLetterSceneProps {
   reducedMotion: boolean;
   letterBloomRef?: MutableRefObject<number>;
   onFireworkStart?: () => void;
+  onWritingStart?: () => void;
+  onWritingComplete?: () => void;
   onLetterEntered?: () => void;
   onReplay: () => void;
 }
@@ -30,6 +32,8 @@ export function AnniversaryLetterScene({
   reducedMotion,
   letterBloomRef,
   onFireworkStart,
+  onWritingStart,
+  onWritingComplete,
   onLetterEntered,
   onReplay,
 }: AnniversaryLetterSceneProps) {
@@ -49,11 +53,21 @@ export function AnniversaryLetterScene({
   );
 
   const onFireworkStartRef = useRef(onFireworkStart);
+  const onWritingStartRef = useRef(onWritingStart);
+  const onWritingCompleteRef = useRef(onWritingComplete);
   const onLetterEnteredRef = useRef(onLetterEntered);
 
   useEffect(() => {
     onFireworkStartRef.current = onFireworkStart;
   }, [onFireworkStart]);
+
+  useEffect(() => {
+    onWritingStartRef.current = onWritingStart;
+  }, [onWritingStart]);
+
+  useEffect(() => {
+    onWritingCompleteRef.current = onWritingComplete;
+  }, [onWritingComplete]);
 
   useEffect(() => {
     onLetterEnteredRef.current = onLetterEntered;
@@ -66,6 +80,8 @@ export function AnniversaryLetterScene({
   const skippedRef = useRef(false);
   const pendingTimerRef = useRef<number | null>(null);
   const destroyedRef = useRef(false);
+  const writingAudioStartedRef = useRef(false);
+  const writingAudioEndedRef = useRef(false);
 
   const sections = ANNIVERSARY_LETTER.sections;
   const totalSections = sections.length;
@@ -81,16 +97,27 @@ export function AnniversaryLetterScene({
     []
   );
 
-  const markRevealed = useCallback((sectionId: string) => {
-    if (destroyedRef.current || revealedSetRef.current.has(sectionId)) return;
-    revealedSetRef.current.add(sectionId);
-    setRevealedIds((prev) => {
-      if (prev.has(sectionId)) return prev;
-      const next = new Set(prev);
-      next.add(sectionId);
-      return next;
-    });
-  }, []);
+  const markRevealed = useCallback(
+    (sectionId: string) => {
+      if (destroyedRef.current || revealedSetRef.current.has(sectionId)) return;
+      revealedSetRef.current.add(sectionId);
+      if (
+        revealedSetRef.current.size >= totalSections &&
+        writingAudioStartedRef.current &&
+        !writingAudioEndedRef.current
+      ) {
+        writingAudioEndedRef.current = true;
+        onWritingCompleteRef.current?.();
+      }
+      setRevealedIds((prev) => {
+        if (prev.has(sectionId)) return prev;
+        const next = new Set(prev);
+        next.add(sectionId);
+        return next;
+      });
+    },
+    [totalSections]
+  );
 
   const revealSectionAt = useCallback(
     (index: number, onDone?: () => void) => {
@@ -203,6 +230,8 @@ export function AnniversaryLetterScene({
     revealedSetRef.current = new Set();
     queuedUpToIndexRef.current = 2;
     activeAnimatingIdxRef.current = -1;
+    writingAudioStartedRef.current = false;
+    writingAudioEndedRef.current = false;
 
     const canvas = canvasRef.current;
     if (!canvas) {
@@ -251,6 +280,10 @@ export function AnniversaryLetterScene({
 
       onLetterEnteredRef.current?.();
       setWritingStarted(true);
+      if (!writingAudioStartedRef.current) {
+        writingAudioStartedRef.current = true;
+        onWritingStartRef.current?.();
+      }
 
       // 1. Title: "two months of us ♡"
       revealSectionAt(0, () => {
@@ -289,6 +322,10 @@ export function AnniversaryLetterScene({
 
     return () => {
       destroyedRef.current = true;
+      if (writingAudioStartedRef.current && !writingAudioEndedRef.current) {
+        writingAudioEndedRef.current = true;
+        onWritingCompleteRef.current?.();
+      }
       if (pendingTimerRef.current !== null) {
         window.clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
@@ -412,6 +449,10 @@ export function AnniversaryLetterScene({
 
     const allIds = sections.map((s) => s.id);
     allIds.forEach((id) => revealedSetRef.current.add(id));
+    if (writingAudioStartedRef.current && !writingAudioEndedRef.current) {
+      writingAudioEndedRef.current = true;
+      onWritingCompleteRef.current?.();
+    }
     setRevealedIds(new Set(allIds));
     onLetterEnteredRef.current?.();
   }, [sections]);

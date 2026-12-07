@@ -67,6 +67,7 @@ export interface AudioParamLike {
   exponentialRampToValueAtTime(value: number, endTime: number): unknown;
   setTargetAtTime(target: number, startTime: number, timeConstant: number): unknown;
   cancelScheduledValues(cancelTime: number): unknown;
+  cancelAndHoldAtTime?(cancelTime: number): unknown;
 }
 
 export interface AudioNodeLike {
@@ -81,6 +82,8 @@ export interface GainNodeLike extends AudioNodeLike {
 export interface AudioBufferSourceNodeLike extends AudioNodeLike {
   buffer: AudioBufferLike | null;
   loop: boolean;
+  loopStart?: number;
+  loopEnd?: number;
   readonly playbackRate: { value: number };
   onended: ((ev?: unknown) => void) | null;
   start(when?: number, offset?: number, duration?: number): void;
@@ -136,6 +139,7 @@ export type AwakeningPlaybackState = "idle" | "holding" | "committed";
 
 export type CinematicSfxId =
   | "bouquet-reveal"
+  | "letter-reveal"
   | "heart-launch"
   | "heart-burst";
 
@@ -148,6 +152,9 @@ export interface CinematicSfxPlayOptions {
   maxDurationSec?: number;
   fadeInSec?: number;
   fadeOutSec?: number;
+  loop?: boolean;
+  loopStartSec?: number;
+  loopEndSec?: number;
 }
 
 const DEFAULT_SRC = "/audio/sfx/typing-key.mp3";
@@ -164,14 +171,35 @@ const EARLY_CANCEL_FADE_SEC = 0.16;
 const MAX_PENDING_TYPING_AGE_MS = 220;
 const RESUME_STUCK_TIMEOUT_MS = 700;
 const SFX_DEBOUNCE_WINDOW_MS = 320;
-const MAX_BOUQUET_REVEAL_SEC = 5.0;
+// Calibrated sample-aligned seamless loop points inside bouquet-message-reveal.mp3 (~8.88s)
+const SHIMMER_LOOP_START_SEC = 3.525;
+const SHIMMER_LOOP_END_SEC = 8.325;
+const ALL_SFX_CUE_IDS: readonly CinematicSfxId[] = [
+  "bouquet-reveal",
+  "letter-reveal",
+  "heart-launch",
+  "heart-burst",
+];
+
+type SfxAssetKey = "shimmer-reveal" | "heart-launch" | "heart-burst";
+
+interface SfxAssetCache {
+  key: SfxAssetKey;
+  src: string;
+  rawFetchPromise: Promise<ArrayBuffer | null> | null;
+  decodePromise: Promise<AudioBufferLike | null> | null;
+  decodedBuffer: AudioBufferLike | null;
+}
 
 interface SfxCuePreset {
-  src: string;
+  assetKey: SfxAssetKey;
   assetName: string;
   defaultVolume: number;
   fadeInSec: number;
   fadeOutSec: number;
+  loop?: boolean;
+  loopStartSec?: number;
+  loopEndSec?: number;
   maxDurationSec?: number;
   maxPendingAgeMs: number;
   trimLeadingSilenceSec: number;
@@ -180,9 +208,6 @@ interface SfxCuePreset {
 interface SfxCueState {
   id: CinematicSfxId;
   preset: SfxCuePreset;
-  rawFetchPromise: Promise<ArrayBuffer | null> | null;
-  decodePromise: Promise<AudioBufferLike | null> | null;
-  decodedBuffer: AudioBufferLike | null;
   pendingRequest: {
     requestedAtMs: number;
     requestId: number;
@@ -195,8 +220,10 @@ interface SfxCueState {
     source: AudioBufferSourceNodeLike;
     gain: GainNodeLike;
     individualGain: number;
+    fadingOut: boolean;
   } | null;
   fallbackEl: HTMLAudioElement | null;
+  fallbackFadeTimer: number | null;
   fallbackEndTimer: number | null;
 }
 
@@ -326,7 +353,8 @@ export class TypingAudioEngine {
   private awakeningState: AwakeningPlaybackState = "idle";
   private awakeningSessionId = 0;
 
-  // Shared state for Chapter 2 cinematic cues (bouquet reveal shimmer, heart launch, firework burst)
+  // Shared asset caches & cue playback state for Chapter 2/3 cues
+  private readonly sfxAssetCaches: Record<SfxAssetKey, SfxAssetCache>;
   private readonly sfxStates: Record<CinematicSfxId, SfxCueState>;
   private playedSfxKeys = new Set<string>();
   private lastSfxTriggeredAtMs: Partial<Record<CinematicSfxId, number>> = {};
@@ -361,34 +389,70 @@ export class TypingAudioEngine {
         : null);
     this.enabled = options.initialEnabled ?? readStoredSoundEnabled();
 
+    const makeAssetCache = (key: SfxAssetKey, src: string): SfxAssetCache => ({
+      key,
+      src,
+      rawFetchPromise: null,
+      decodePromise: null,
+      decodedBuffer: null,
+    });
+
+    this.sfxAssetCaches = {
+      "shimmer-reveal": makeAssetCache(
+        "shimmer-reveal",
+        options.bouquetRevealSrc ?? DEFAULT_BOUQUET_REVEAL_SRC
+      ),
+      "heart-launch": makeAssetCache(
+        "heart-launch",
+        options.heartLaunchSrc ?? DEFAULT_HEART_LAUNCH_SRC
+      ),
+      "heart-burst": makeAssetCache(
+        "heart-burst",
+        options.heartBurstSrc ?? DEFAULT_HEART_BURST_SRC
+      ),
+    };
+
     const makeCueState = (
       id: CinematicSfxId,
       preset: SfxCuePreset
     ): SfxCueState => ({
       id,
       preset,
-      rawFetchPromise: null,
-      decodePromise: null,
-      decodedBuffer: null,
       pendingRequest: null,
       activeVoice: null,
       fallbackEl: null,
+      fallbackFadeTimer: null,
       fallbackEndTimer: null,
     });
 
     this.sfxStates = {
       "bouquet-reveal": makeCueState("bouquet-reveal", {
-        src: options.bouquetRevealSrc ?? DEFAULT_BOUQUET_REVEAL_SRC,
+        assetKey: "shimmer-reveal",
         assetName: "bouquet-message-reveal.mp3",
         defaultVolume: 0.26,
-        fadeInSec: 0.25,
-        fadeOutSec: 0.45,
-        maxDurationSec: MAX_BOUQUET_REVEAL_SEC,
-        maxPendingAgeMs: 800,
+        fadeInSec: 0.30,
+        fadeOutSec: 0.68,
+        loop: true,
+        loopStartSec: SHIMMER_LOOP_START_SEC,
+        loopEndSec: SHIMMER_LOOP_END_SEC,
+        maxPendingAgeMs: 1200,
+        trimLeadingSilenceSec: 0,
+      }),
+      // Reuses the exact same decoded buffer at ~58% gain (0.15 vs 0.26) for subtle letter atmosphere
+      "letter-reveal": makeCueState("letter-reveal", {
+        assetKey: "shimmer-reveal",
+        assetName: "bouquet-message-reveal.mp3",
+        defaultVolume: 0.15,
+        fadeInSec: 0.35,
+        fadeOutSec: 0.72,
+        loop: true,
+        loopStartSec: SHIMMER_LOOP_START_SEC,
+        loopEndSec: SHIMMER_LOOP_END_SEC,
+        maxPendingAgeMs: 1200,
         trimLeadingSilenceSec: 0,
       }),
       "heart-launch": makeCueState("heart-launch", {
-        src: options.heartLaunchSrc ?? DEFAULT_HEART_LAUNCH_SRC,
+        assetKey: "heart-launch",
         assetName: "heart-firework-launch.mp3",
         defaultVolume: 0.24,
         fadeInSec: 0.015,
@@ -397,7 +461,7 @@ export class TypingAudioEngine {
         trimLeadingSilenceSec: 0.025,
       }),
       "heart-burst": makeCueState("heart-burst", {
-        src: options.heartBurstSrc ?? DEFAULT_HEART_BURST_SRC,
+        assetKey: "heart-burst",
         assetName: "heart-firework-burst.mp3",
         defaultVolume: 0.23,
         fadeInSec: 0.008,
@@ -773,15 +837,11 @@ export class TypingAudioEngine {
     }
 
     // Re-trigger decode if any pending cinematic SFX arrived while context existed without buffer
-    const cueIds: CinematicSfxId[] = [
-      "bouquet-reveal",
-      "heart-launch",
-      "heart-burst",
-    ];
-    for (let i = 0; i < cueIds.length; i++) {
-      const cue = this.sfxStates[cueIds[i]];
-      if (cue.pendingRequest && !cue.decodedBuffer && !cue.decodePromise) {
-        cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+    for (let i = 0; i < ALL_SFX_CUE_IDS.length; i++) {
+      const cue = this.sfxStates[ALL_SFX_CUE_IDS[i]];
+      const cache = this.sfxAssetCaches[cue.preset.assetKey];
+      if (cue.pendingRequest && !cache.decodedBuffer && !cache.decodePromise) {
+        cache.decodePromise = this.loadAndDecodeSfxAsset(cache);
       }
     }
 
@@ -999,13 +1059,8 @@ export class TypingAudioEngine {
     }
 
     // 3. Flush fresh pending cinematic SFX cues if context unlocked cleanly in time
-    const cueIds: CinematicSfxId[] = [
-      "bouquet-reveal",
-      "heart-launch",
-      "heart-burst",
-    ];
-    for (let i = 0; i < cueIds.length; i++) {
-      const cue = this.sfxStates[cueIds[i]];
+    for (let i = 0; i < ALL_SFX_CUE_IDS.length; i++) {
+      const cue = this.sfxStates[ALL_SFX_CUE_IDS[i]];
       if (!cue.pendingRequest) continue;
       const req = cue.pendingRequest;
       const ageMs = performance.now() - req.requestedAtMs;
@@ -1013,11 +1068,12 @@ export class TypingAudioEngine {
         cue.pendingRequest = null;
         continue;
       }
-      if (cue.decodedBuffer) {
+      const cache = this.sfxAssetCaches[cue.preset.assetKey];
+      if (cache.decodedBuffer) {
         cue.pendingRequest = null;
         this.startSfxBufferSource(
           cue,
-          cue.decodedBuffer,
+          cache.decodedBuffer,
           req.requestId,
           req.triggerSource,
           req.options,
@@ -1779,7 +1835,7 @@ export class TypingAudioEngine {
 
   /**
    * Preloads Chapter 2/3 cinematic SFX buffers lazily without blocking the opening story.
-   * Reuses existing raw/decoded caches across replays.
+   * Reuses shared raw & decoded caches across cues and replays.
    */
   public preloadSfxCues(
     cueIds: CinematicSfxId[] = ["bouquet-reveal", "heart-launch", "heart-burst"]
@@ -1789,68 +1845,69 @@ export class TypingAudioEngine {
     for (let i = 0; i < cueIds.length; i++) {
       const cue = this.sfxStates[cueIds[i]];
       if (!cue) continue;
-      this.fetchSfxRawBytes(cue);
-      if (this.audioCtx && !cue.decodedBuffer && !cue.decodePromise) {
-        cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+      const cache = this.sfxAssetCaches[cue.preset.assetKey];
+      this.fetchSfxAssetBytes(cache);
+      if (this.audioCtx && !cache.decodedBuffer && !cache.decodePromise) {
+        cache.decodePromise = this.loadAndDecodeSfxAsset(cache);
       }
     }
   }
 
-  private fetchSfxRawBytes(cue: SfxCueState): Promise<ArrayBuffer | null> | null {
+  private fetchSfxAssetBytes(cache: SfxAssetCache): Promise<ArrayBuffer | null> | null {
     if (!this.fetchFn) return null;
-    if (!cue.rawFetchPromise) {
-      const task = this.fetchFn(cue.preset.src)
+    if (!cache.rawFetchPromise) {
+      const task = this.fetchFn(cache.src)
         .then((res) => {
           if (!res.ok) {
-            if (cue.rawFetchPromise === task) {
-              cue.rawFetchPromise = null;
+            if (cache.rawFetchPromise === task) {
+              cache.rawFetchPromise = null;
             }
             return null;
           }
           return res.arrayBuffer();
         })
         .catch(() => {
-          if (cue.rawFetchPromise === task) {
-            cue.rawFetchPromise = null;
+          if (cache.rawFetchPromise === task) {
+            cache.rawFetchPromise = null;
           }
           return null;
         });
-      cue.rawFetchPromise = task;
+      cache.rawFetchPromise = task;
     }
-    return cue.rawFetchPromise;
+    return cache.rawFetchPromise;
   }
 
-  private async loadAndDecodeSfxBuffer(
-    cue: SfxCueState
+  private async loadAndDecodeSfxAsset(
+    cache: SfxAssetCache
   ): Promise<AudioBufferLike | null> {
     const task = (async (): Promise<AudioBufferLike | null> => {
       try {
-        const rawPromise = this.fetchSfxRawBytes(cue);
+        const rawPromise = this.fetchSfxAssetBytes(cache);
         const raw = rawPromise ? await rawPromise : null;
         if (!raw || !this.audioCtx || this.disposed) {
           return null;
         }
         const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
         if (this.disposed) return null;
-        cue.decodedBuffer = decoded;
+        cache.decodedBuffer = decoded;
 
-        if (
-          cue.pendingRequest &&
-          this.enabled &&
-          this.audioCtx.state === "running"
-        ) {
-          const req = cue.pendingRequest;
-          cue.pendingRequest = null;
-          const ageMs = performance.now() - req.requestedAtMs;
-          if (ageMs <= cue.preset.maxPendingAgeMs) {
-            this.startSfxBufferSource(
-              cue,
-              decoded,
-              req.requestId,
-              req.triggerSource,
-              req.options,
-              "sfx-decoded"
-            );
+        if (this.enabled && this.audioCtx.state === "running") {
+          for (let i = 0; i < ALL_SFX_CUE_IDS.length; i++) {
+            const cue = this.sfxStates[ALL_SFX_CUE_IDS[i]];
+            if (cue.preset.assetKey !== cache.key || !cue.pendingRequest) continue;
+            const req = cue.pendingRequest;
+            cue.pendingRequest = null;
+            const ageMs = performance.now() - req.requestedAtMs;
+            if (ageMs <= cue.preset.maxPendingAgeMs) {
+              this.startSfxBufferSource(
+                cue,
+                decoded,
+                req.requestId,
+                req.triggerSource,
+                req.options,
+                "sfx-decoded"
+              );
+            }
           }
         }
         return decoded;
@@ -1860,16 +1917,16 @@ export class TypingAudioEngine {
     })();
 
     const result = await task;
-    if (!result && cue.decodePromise) {
-      cue.decodePromise = null;
+    if (!result && cache.decodePromise) {
+      cache.decodePromise = null;
     }
     return result;
   }
 
   /**
    * Plays a preloaded/decoded cinematic SFX once per deduplication key on the shared AudioContext.
-   * Respects mute, creates a fresh single-use AudioBufferSourceNode + individual GainNode, and
-   * disconnects cleanly when finished.
+   * Respects mute, supports seamless sample-aligned looping, creates a fresh single-use
+   * AudioBufferSourceNode + individual GainNode, and disconnects cleanly when finished.
    */
   public playSfxCue(
     cueId: CinematicSfxId,
@@ -1877,6 +1934,7 @@ export class TypingAudioEngine {
   ): void {
     const cue = this.sfxStates[cueId];
     if (!cue) return;
+    const cache = this.sfxAssetCaches[cue.preset.assetKey];
 
     const requestId = this.nextRequestId++;
     const triggerSource = options.triggerSource ?? "lifecycle";
@@ -1893,7 +1951,7 @@ export class TypingAudioEngine {
         contextStateBefore: this.getContextState(),
         contextStateAfter: this.getContextState(),
         resumeCalled: false,
-        bufferDecoded: Boolean(cue.decodedBuffer),
+        bufferDecoded: Boolean(cache.decodedBuffer),
         freshSourceCreated: false,
         sourceStarted: false,
         individualGain: null,
@@ -1918,7 +1976,7 @@ export class TypingAudioEngine {
         contextStateBefore: this.getContextState(),
         contextStateAfter: this.getContextState(),
         resumeCalled: false,
-        bufferDecoded: Boolean(cue.decodedBuffer),
+        bufferDecoded: Boolean(cache.decodedBuffer),
         freshSourceCreated: false,
         sourceStarted: false,
         individualGain: null,
@@ -1928,6 +1986,13 @@ export class TypingAudioEngine {
       return;
     }
 
+    // Never allow bouquet & letter shimmers to overlap across a fast scene transition
+    if (cueId === "letter-reveal") {
+      this.stopSfxCue("bouquet-reveal");
+    } else if (cueId === "bouquet-reveal") {
+      this.stopSfxCue("letter-reveal");
+    }
+
     this.lastSfxTriggeredAtMs[cueId] = nowMs;
     if (dedupToken) {
       this.playedSfxKeys.add(dedupToken);
@@ -1935,7 +2000,7 @@ export class TypingAudioEngine {
 
     if (this.useFallback) {
       if (!this.unlocked) return;
-      this.playSfxFallback(cue, options, requestId, triggerSource, isTrusted);
+      this.playSfxFallback(cue, cache, options, requestId, triggerSource, isTrusted);
       return;
     }
 
@@ -1943,11 +2008,11 @@ export class TypingAudioEngine {
       this.ensureAudioContextInitialized();
     }
     const ctx = this.audioCtx;
-    if (ctx && !cue.decodedBuffer && !cue.decodePromise) {
-      cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+    if (ctx && !cache.decodedBuffer && !cache.decodePromise) {
+      cache.decodePromise = this.loadAndDecodeSfxAsset(cache);
     }
 
-    if (!ctx || ctx.state !== "running" || !cue.decodedBuffer) {
+    if (!ctx || ctx.state !== "running" || !cache.decodedBuffer) {
       cue.pendingRequest = {
         requestedAtMs: nowMs,
         requestId,
@@ -1964,7 +2029,7 @@ export class TypingAudioEngine {
         contextStateBefore: ctx?.state ?? "uninitialized",
         contextStateAfter: ctx?.state ?? "uninitialized",
         resumeCalled: false,
-        bufferDecoded: Boolean(cue.decodedBuffer),
+        bufferDecoded: Boolean(cache.decodedBuffer),
         freshSourceCreated: false,
         sourceStarted: false,
         individualGain: null,
@@ -1976,7 +2041,7 @@ export class TypingAudioEngine {
 
     this.startSfxBufferSource(
       cue,
-      cue.decodedBuffer,
+      cache.decodedBuffer,
       requestId,
       triggerSource,
       options,
@@ -2011,20 +2076,41 @@ export class TypingAudioEngine {
         options.offsetSec ?? detectCueOnsetTrimSec(buffer, cue.preset.trimLeadingSilenceSec);
       const startOffset = Math.max(0, Math.min(baseOffset, Math.max(0, buffer.duration - 0.05)));
       const remainingDur = Math.max(0.05, buffer.duration - startOffset);
+      const isLooping = options.loop ?? Boolean(cue.preset.loop);
       const capSec = options.maxDurationSec ?? cue.preset.maxDurationSec;
       const playSec =
-        capSec !== undefined ? Math.min(remainingDur, Math.max(0.05, capSec)) : remainingDur;
+        !isLooping && capSec !== undefined
+          ? Math.min(remainingDur, Math.max(0.05, capSec))
+          : remainingDur;
 
       const peakGain = Math.max(0, Math.min(1, options.volume ?? cue.preset.defaultVolume));
       const fadeInSec = Math.min(options.fadeInSec ?? cue.preset.fadeInSec, playSec * 0.35);
-      const fadeOutSec = Math.min(
-        options.fadeOutSec ?? cue.preset.fadeOutSec,
-        Math.max(0, playSec - fadeInSec - 0.02)
-      );
+      const fadeOutSec = isLooping
+        ? 0
+        : Math.min(
+            options.fadeOutSec ?? cue.preset.fadeOutSec,
+            Math.max(0, playSec - fadeInSec - 0.02)
+          );
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.loop = false;
+      source.loop = isLooping;
+      let resolvedLoopStart: number | undefined;
+      let resolvedLoopEnd: number | undefined;
+      if (isLooping && buffer.duration > 0.4) {
+        const rawStart = options.loopStartSec ?? cue.preset.loopStartSec ?? 0;
+        const rawEnd = options.loopEndSec ?? cue.preset.loopEndSec ?? buffer.duration;
+        if (buffer.duration > rawStart + 0.25) {
+          resolvedLoopStart = Math.max(0, rawStart);
+          resolvedLoopEnd = Math.min(rawEnd, buffer.duration - 0.02);
+        } else {
+          // Safely loop interior steady portion for short/mocked buffers
+          resolvedLoopStart = Math.min(buffer.duration * 0.35, buffer.duration - 0.15);
+          resolvedLoopEnd = buffer.duration - 0.02;
+        }
+        source.loopStart = resolvedLoopStart;
+        source.loopEnd = resolvedLoopEnd;
+      }
 
       const voiceGain = ctx.createGain();
       const now = ctx.currentTime;
@@ -2049,6 +2135,7 @@ export class TypingAudioEngine {
         source,
         gain: voiceGain,
         individualGain: peakGain,
+        fadingOut: false,
       };
       cue.activeVoice = voiceEntry;
 
@@ -2081,7 +2168,11 @@ export class TypingAudioEngine {
         });
       };
 
-      source.start(now, startOffset, playSec);
+      if (isLooping) {
+        source.start(now, startOffset);
+      } else {
+        source.start(now, startOffset, playSec);
+      }
 
       this.emitDiag({
         requestId,
@@ -2102,7 +2193,16 @@ export class TypingAudioEngine {
           cueId: cue.id,
           reason: detailReason,
           offsetSec: Number(startOffset.toFixed(4)),
-          durationSec: Number(playSec.toFixed(4)),
+          durationSec: isLooping ? undefined : Number(playSec.toFixed(4)),
+          loop: isLooping,
+          loopStartSec:
+            resolvedLoopStart !== undefined
+              ? Number(resolvedLoopStart.toFixed(4))
+              : undefined,
+          loopEndSec:
+            resolvedLoopEnd !== undefined
+              ? Number(resolvedLoopEnd.toFixed(4))
+              : undefined,
         },
       });
     } catch {
@@ -2112,6 +2212,7 @@ export class TypingAudioEngine {
 
   private playSfxFallback(
     cue: SfxCueState,
+    cache: SfxAssetCache,
     options: CinematicSfxPlayOptions,
     requestId: number,
     triggerSource: TriggerSource,
@@ -2120,17 +2221,19 @@ export class TypingAudioEngine {
     if (typeof Audio === "undefined") return;
     try {
       this.stopSfxCue(cue.id);
-      const el = cue.fallbackEl ?? new Audio(cue.preset.src);
+      const el = cue.fallbackEl ?? new Audio(cache.src);
       el.preload = "auto";
       cue.fallbackEl = el;
       const startOffset = options.offsetSec ?? 0;
+      const isLooping = options.loop ?? Boolean(cue.preset.loop);
       const capSec = options.maxDurationSec ?? cue.preset.maxDurationSec;
       const volume = Math.max(0, Math.min(1, options.volume ?? cue.preset.defaultVolume));
+      el.loop = isLooping;
       el.volume = volume;
       el.currentTime = startOffset;
       void el.play().catch(() => {});
 
-      if (capSec !== undefined && typeof window !== "undefined") {
+      if (!isLooping && capSec !== undefined && typeof window !== "undefined") {
         cue.fallbackEndTimer = window.setTimeout(() => {
           cue.fallbackEndTimer = null;
           try {
@@ -2157,10 +2260,96 @@ export class TypingAudioEngine {
         individualGain: volume,
         masterGain: null,
         sourceLifecycle: "started",
-        detail: { cueId: cue.id, fallback: true },
+        detail: { cueId: cue.id, fallback: true, loop: isLooping },
       });
     } catch {
       // Ignore fallback error
+    }
+  }
+
+  /**
+   * Gracefully fades out an active (or cancels a pending) cinematic SFX cue at the
+   * exact visual animation completion event without abrupt cuts or clicks.
+   */
+  public fadeOutSfxCue(cueId: CinematicSfxId, fadeDurationSec?: number): void {
+    const cue = this.sfxStates[cueId];
+    if (!cue) return;
+    cue.pendingRequest = null;
+
+    const fadeSec = Math.max(0.08, fadeDurationSec ?? cue.preset.fadeOutSec);
+
+    if (cue.activeVoice && this.audioCtx) {
+      const voice = cue.activeVoice;
+      if (voice.fadingOut) return;
+      voice.fadingOut = true;
+
+      const now = this.audioCtx.currentTime;
+      const { source, gain, individualGain, requestId } = voice;
+      try {
+        if (typeof gain.gain.cancelAndHoldAtTime === "function") {
+          gain.gain.cancelAndHoldAtTime(now);
+        } else {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setValueAtTime(
+            Math.max(0.0001, gain.gain.value || individualGain),
+            now
+          );
+        }
+        gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+        source.stop(now + fadeSec + 0.02);
+      } catch {
+        // Ignore already-stopped nodes
+      }
+
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource: "lifecycle",
+        isTrusted: false,
+        outcome: "completed",
+        contextStateBefore: this.audioCtx.state,
+        contextStateAfter: this.audioCtx.state,
+        resumeCalled: false,
+        bufferDecoded: true,
+        freshSourceCreated: false,
+        sourceStarted: true,
+        individualGain: 0.0001,
+        masterGain: this.getMasterGainValue(),
+        sourceLifecycle: "stopped",
+        detail: {
+          cueId,
+          reason: "graceful-fade-out",
+          fadeDurationSec: Number(fadeSec.toFixed(3)),
+        },
+      });
+      return;
+    }
+
+    if (cue.fallbackEl && typeof window !== "undefined") {
+      const el = cue.fallbackEl;
+      if (cue.fallbackFadeTimer !== null) {
+        window.clearTimeout(cue.fallbackFadeTimer);
+        cue.fallbackFadeTimer = null;
+      }
+      const startVol = el.volume;
+      const steps = 8;
+      let step = 0;
+      const stepFade = () => {
+        step++;
+        el.volume = Math.max(0, startVol * (1 - step / steps));
+        if (step < steps) {
+          cue.fallbackFadeTimer = window.setTimeout(
+            stepFade,
+            Math.round((fadeSec * 1000) / steps)
+          );
+        } else {
+          el.pause();
+          el.currentTime = 0;
+          el.volume = cue.preset.defaultVolume;
+          cue.fallbackFadeTimer = null;
+        }
+      };
+      stepFade();
     }
   }
 
@@ -2174,6 +2363,10 @@ export class TypingAudioEngine {
       const { source, gain } = cue.activeVoice;
       cue.activeVoice = null;
       this.stopVoiceCleanly(source, gain, this.audioCtx.currentTime);
+    }
+    if (cue.fallbackFadeTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(cue.fallbackFadeTimer);
+      cue.fallbackFadeTimer = null;
     }
     if (cue.fallbackEndTimer !== null && typeof window !== "undefined") {
       window.clearTimeout(cue.fallbackEndTimer);
@@ -2191,13 +2384,8 @@ export class TypingAudioEngine {
 
   /** Stops all active or queued cinematic SFX cues cleanly. */
   public stopAllSfx(): void {
-    const cueIds: CinematicSfxId[] = [
-      "bouquet-reveal",
-      "heart-launch",
-      "heart-burst",
-    ];
-    for (let i = 0; i < cueIds.length; i++) {
-      this.stopSfxCue(cueIds[i]);
+    for (let i = 0; i < ALL_SFX_CUE_IDS.length; i++) {
+      this.stopSfxCue(ALL_SFX_CUE_IDS[i]);
     }
   }
 
@@ -2244,18 +2432,23 @@ export class TypingAudioEngine {
     this.decodeAwakeningPromise = null;
     this.fallbackPool = null;
     this.awakeningFallbackEl = null;
-    const cueIds: CinematicSfxId[] = [
-      "bouquet-reveal",
+    const cacheKeys: SfxAssetKey[] = [
+      "shimmer-reveal",
       "heart-launch",
       "heart-burst",
     ];
-    for (let i = 0; i < cueIds.length; i++) {
-      const cue = this.sfxStates[cueIds[i]];
-      cue.decodedBuffer = null;
-      cue.rawFetchPromise = null;
-      cue.decodePromise = null;
+    for (let i = 0; i < cacheKeys.length; i++) {
+      const cache = this.sfxAssetCaches[cacheKeys[i]];
+      cache.decodedBuffer = null;
+      cache.rawFetchPromise = null;
+      cache.decodePromise = null;
+    }
+    for (let i = 0; i < ALL_SFX_CUE_IDS.length; i++) {
+      const cue = this.sfxStates[ALL_SFX_CUE_IDS[i]];
       cue.pendingRequest = null;
       cue.activeVoice = null;
+      cue.fallbackFadeTimer = null;
+      cue.fallbackEndTimer = null;
       cue.fallbackEl = null;
     }
     this.playedSfxKeys.clear();

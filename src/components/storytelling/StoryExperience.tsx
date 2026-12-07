@@ -687,6 +687,10 @@ export function StoryExperience() {
     });
   }, [runKey]);
 
+  const handleBouquetLinesWritten = useCallback(() => {
+    typingAudioRef.current?.fadeOutSfxCue("bouquet-reveal", 0.68);
+  }, []);
+
   const handleHeartReady = useCallback(() => {
     setState((current) =>
       current === "bouquet-message" ? "heart-ready" : current
@@ -723,6 +727,17 @@ export function StoryExperience() {
     });
     setState("firework");
   }, [runKey]);
+
+  const handleLetterWritingStart = useCallback(() => {
+    typingAudioRef.current?.playSfxCue("letter-reveal", {
+      triggerSource: "lifecycle",
+      dedupKey: `letter-reveal-${runKey}`,
+    });
+  }, [runKey]);
+
+  const handleLetterWritingComplete = useCallback(() => {
+    typingAudioRef.current?.fadeOutSfxCue("letter-reveal", 0.72);
+  }, []);
 
   const handleLetterEntered = useCallback(() => {
     setState("anniversary-letter");
@@ -1087,6 +1102,7 @@ export function StoryExperience() {
               dissolving={isDissolvingToLetter}
               reducedMotion={reducedMotion}
               onRevealStart={handleBouquetRevealStart}
+              onAllLinesWritten={handleBouquetLinesWritten}
               onHeartReady={handleHeartReady}
               onHeartActivated={handleHeartActivated}
             />
@@ -1102,6 +1118,8 @@ export function StoryExperience() {
           reducedMotion={reducedMotion}
           letterBloomRef={letterBloomRef}
           onFireworkStart={handleFireworkStart}
+          onWritingStart={handleLetterWritingStart}
+          onWritingComplete={handleLetterWritingComplete}
           onLetterEntered={handleLetterEntered}
           onReplay={handleReplay}
         />

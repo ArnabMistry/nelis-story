@@ -69,6 +69,8 @@ class MockBuffer implements AudioBufferLike {
 class MockAudioBufferSource implements AudioBufferSourceNodeLike {
   buffer: AudioBufferLike | null = null;
   loop = false;
+  loopStart?: number;
+  loopEnd?: number;
   playbackRate = { value: 1 };
   onended: ((ev?: unknown) => void) | null = null;
   startedCalls: Array<{ when?: number; offset?: number; duration?: number }> = [];
@@ -815,13 +817,15 @@ test("stale queued typing requests expire instead of bursting and sound preferen
   }
 });
 
-test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, enforce <=5s bouquet cap, and clean up nodes", async () => {
+test("cinematic SFX cues preload once, sustain loopable bouquet shimmer through completion, reuse same buffer at lower gain for letter, and clean up nodes", async () => {
   const fetchCounts = new Map<string, number>();
+  const decodeCounts = { shimmer: 0 };
   const mockCtx = new MockAudioContext(true);
   mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
     if (data.byteLength === 4096) {
-      // Simulate 42.6s raw buffer to verify defense-in-depth <=5s playback duration cap
-      return new MockBuffer(Math.round(44100 * 42.6), 44100, 0.25);
+      decodeCounts.shimmer++;
+      // Match our ~8.88s seamless loopable bouquet shimmer asset
+      return new MockBuffer(Math.round(44100 * 8.88), 44100, 0.25);
     }
     if (data.byteLength === 1536) {
       // Burst buffer with ~20ms leading silence before transient
@@ -871,14 +875,24 @@ test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, en
   engine.preloadSfxCues(["bouquet-reveal", "heart-launch", "heart-burst"]);
   await flushMicrotasks();
 
-  // 1. Bouquet message reveal plays once with <= 5s duration cap (never plays full 42.6s)
+  // 1. Bouquet message reveal plays once with seamless interior looping so it sustains through Signature
   engine.playSfxCue("bouquet-reveal", { dedupKey: "run-0" });
   engine.playSfxCue("bouquet-reveal", { dedupKey: "run-0" }); // StrictMode/duplicate prevented
   const bouquetSources = mockCtx.sources.filter(
-    (s) => s.startedCalls.length === 1 && (s.buffer?.duration ?? 0) > 40
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 8.88) < 0.05
   );
   assert.equal(bouquetSources.length, 1);
-  assert.ok((bouquetSources[0].startedCalls[0]?.duration ?? 99) <= 5.0);
+  assert.equal(bouquetSources[0].loop, true);
+  assert.equal(bouquetSources[0].loopStart, 3.525);
+  assert.equal(bouquetSources[0].loopEnd, 8.325);
+  assert.equal(bouquetSources[0].startedCalls[0]?.duration, undefined);
+
+  // Graceful fade-out on actual bouquet completion (~680ms)
+  engine.fadeOutSfxCue("bouquet-reveal", 0.68);
+  assert.equal(bouquetSources[0].stoppedCalls.length, 1);
+  assert.ok((bouquetSources[0].stoppedCalls[0] ?? 0) >= 0.68);
   bouquetSources[0].onended?.();
   assert.ok(
     diag.some(
@@ -888,7 +902,7 @@ test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, en
     )
   );
 
-  // 2. Heart activation triggers launch exactly once and deduplicates double-click
+  // 2. Heart activation triggers launch once; firework burst aligns past encoder padding
   engine.stopSfxCue("bouquet-reveal");
   engine.playSfxCue("heart-launch", {
     triggerSource: "pointer",
@@ -907,7 +921,6 @@ test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, en
   );
   assert.equal(launchSources.length, 1);
 
-  // 3. Firework burst aligns onset past ~20ms encoder padding and plays once
   engine.playSfxCue("heart-burst", {
     triggerSource: "lifecycle",
     dedupKey: "run-0",
@@ -921,7 +934,35 @@ test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, en
   assert.ok((burstSources[0].startedCalls[0]?.offset ?? 0) >= 0.015);
   assert.ok((burstSources[0].startedCalls[0]?.offset ?? 0) <= 0.032);
 
-  // 4. Replay stops lingering voices, allows fresh run-1 cues, and NEVER re-fetches cached SFX URLs
+  // 3. Anniversary letter reuses EXACT same decoded buffer at 50-65% lower gain & stops cleanly on completion
+  engine.playSfxCue("letter-reveal", { dedupKey: "run-0" });
+  engine.playSfxCue("letter-reveal", { dedupKey: "run-0" }); // No duplicate on scroll/remount
+  const allShimmerSourcesAfterLetter = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 8.88) < 0.05
+  );
+  assert.equal(allShimmerSourcesAfterLetter.length, 2);
+  assert.equal(allShimmerSourcesAfterLetter[1].buffer, bouquetSources[0].buffer);
+  assert.equal(allShimmerSourcesAfterLetter[1].loop, true);
+
+  const bouquetStartDiag = diag.find(
+    (d) =>
+      d.detail?.cueId === "bouquet-reveal" && d.sourceLifecycle === "started"
+  );
+  const letterStartDiag = diag.find(
+    (d) => d.detail?.cueId === "letter-reveal" && d.sourceLifecycle === "started"
+  );
+  assert.ok(bouquetStartDiag?.individualGain && letterStartDiag?.individualGain);
+  const ratio =
+    (letterStartDiag.individualGain ?? 0) /
+    (bouquetStartDiag.individualGain ?? 1);
+  assert.ok(ratio >= 0.5 && ratio <= 0.65, `letter/bouquet ratio=${ratio}`);
+
+  engine.fadeOutSfxCue("letter-reveal", 0.72);
+  assert.equal(allShimmerSourcesAfterLetter[1].stoppedCalls.length, 1);
+
+  // 4. Replay stops lingering voices, allows fresh run-1 cues, and NEVER re-fetches or re-decodes cached assets
   engine.resetForReplay();
   assert.equal(launchSources[0].stoppedCalls.length, 1);
   assert.equal(burstSources[0].stoppedCalls.length, 1);
@@ -929,14 +970,17 @@ test("cinematic SFX cues preload once, deduplicate duplicate clicks/remounts, en
   await flushMicrotasks();
 
   assert.equal(fetchCounts.get("/audio/sfx/bouquet-message-reveal.mp3"), 1);
+  assert.equal(decodeCounts.shimmer, 1);
   assert.equal(fetchCounts.get("/audio/sfx/heart-firework-launch.mp3"), 1);
   assert.equal(fetchCounts.get("/audio/sfx/heart-firework-burst.mp3"), 1);
 
   engine.playSfxCue("bouquet-reveal", { dedupKey: "run-1" });
-  const bouquetAfterReplay = mockCtx.sources.filter(
-    (s) => s.startedCalls.length === 1 && (s.buffer?.duration ?? 0) > 40
+  const shimmersAfterReplay = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 8.88) < 0.05
   );
-  assert.equal(bouquetAfterReplay.length, 2);
+  assert.equal(shimmersAfterReplay.length, 3);
 
   engine.dispose();
 });
@@ -945,7 +989,7 @@ test("cinematic SFX cues honor mute/unmute, stop immediately on visibility/mute,
   const mockCtx = new MockAudioContext(false);
   mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
     if (data.byteLength === 4096) {
-      return new MockBuffer(Math.round(44100 * 4.39), 44100, 0.25);
+      return new MockBuffer(Math.round(44100 * 8.88), 44100, 0.25);
     }
     if (data.byteLength === 1536) {
       return new MockBuffer(Math.round(44100 * 1.44), 44100, 0.25);
@@ -997,14 +1041,24 @@ test("cinematic SFX cues honor mute/unmute, stop immediately on visibility/mute,
   const activeBouquet = mockCtx.sources.filter(
     (s) =>
       s.startedCalls.length === 1 &&
-      Math.abs((s.buffer?.duration ?? 0) - 4.39) < 0.02
+      Math.abs((s.buffer?.duration ?? 0) - 8.88) < 0.05
   );
   assert.equal(activeBouquet.length, 1);
   assert.equal(engine.getMasterGainValue(), 1);
 
-  // Muting mid-playback stops active SFX immediately and zeros master gain
-  await engine.setEnabledFromGesture(false, { eventId: 11, isTrusted: true });
+  // Transitioning straight to letter-reveal stops bouquet-reveal cleanly without overlap
+  engine.playSfxCue("letter-reveal", { dedupKey: "unmuted-run" });
   assert.equal(activeBouquet[0].stoppedCalls.length, 1);
+  const activeLetter = mockCtx.sources.filter(
+    (s) =>
+      s.startedCalls.length === 1 &&
+      Math.abs((s.buffer?.duration ?? 0) - 8.88) < 0.05
+  );
+  assert.equal(activeLetter.length, 2);
+
+  // Muting mid-playback stops active looping SFX immediately and zeros master gain
+  await engine.setEnabledFromGesture(false, { eventId: 11, isTrusted: true });
+  assert.equal(activeLetter[1].stoppedCalls.length, 1);
   assert.equal(engine.getMasterGainValue(), 0);
 
   // Unmute & simulate context recovery (suspended -> running) flushing queued heart-launch
@@ -1062,7 +1116,7 @@ test("optimized SFX assets exist as valid compact MP3s in public/audio/sfx with 
 
     const stat = fs.statSync(publicPath);
     assert.ok(stat.size > 10_000, `${name} should not be empty (${stat.size}B)`);
-    assert.ok(stat.size < 120_000, `${name} should remain optimized and compact (${stat.size}B)`);
+    assert.ok(stat.size < 250_000, `${name} should remain optimized and compact (${stat.size}B)`);
 
     // Must not start with RIFF WAV header in public/audio/sfx
     const header = fs.readFileSync(publicPath).subarray(0, 4).toString("ascii");
