@@ -8,6 +8,7 @@ import {
   type AudioParamLike,
   type GainNodeLike,
 } from "../src/lib/audio/typingAudioEngine";
+import { findSafeNonInteractiveTarget } from "../src/lib/interaction/useAutomaticMockTouches";
 
 function createFakeAudioParam(initial = 1): AudioParamLike & {
   ramps: Array<{ target: number; time: number }>;
@@ -424,4 +425,80 @@ test("explicit mute stops all active voices immediately and blocks later unlocks
   assert.equal(engine.isMuted(), true);
 
   engine.dispose();
+});
+
+test("mock-touch dispatch with isTrusted=false attempts unlock cleanly without falsely reporting unlocked while suspended", async () => {
+  const mockCtx = new MockAudioContext(false);
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: createMockFetch(),
+  });
+
+  engine.preload();
+  await flushMicrotasks();
+
+  // Simulated touch 1/2 (browser keeps context suspended because isTrusted is false)
+  const p1 = engine.unlockSyncFromGesture({
+    eventId: 1,
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: false,
+    mockTouchStep: "1/2",
+    clientX: 195,
+    clientY: 422,
+    targetElement: "section",
+  });
+
+  // Simulated browser behavior: resume resolves, yet policy left ctx.state === "suspended"
+  mockCtx.rejectResume(new Error("NotAllowedError: user gesture required"));
+  const unlocked1 = await p1;
+  assert.equal(mockCtx.resumeCalls, 1);
+  assert.equal(unlocked1, false);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  // Simulated touch 2/2 follows ~250ms later
+  const p2 = engine.unlockSyncFromGesture({
+    eventId: 2,
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: false,
+    mockTouchStep: "2/2",
+    clientX: 195,
+    clientY: 422,
+    targetElement: "section",
+  });
+
+  mockCtx.rejectResume(new Error("NotAllowedError: user gesture required"));
+  const unlocked2 = await p2;
+  assert.equal(mockCtx.resumeCalls, 2);
+  assert.equal(unlocked2, false);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  engine.dispose();
+});
+
+test("findSafeNonInteractiveTarget redirects interactive button hits to a safe container or document.body", () => {
+  const body = { matches: () => false } as unknown as Element;
+  const safeSection = {
+    matches: () => false,
+  } as unknown as Element;
+  const buttonEl = {
+    closest(selector: string) {
+      if (selector.includes("button")) return buttonEl;
+      if (selector.includes("section")) return safeSection;
+      return null;
+    },
+  } as unknown as Element;
+  const paragraphEl = {
+    closest() {
+      return null;
+    },
+  } as unknown as Element;
+
+  const fakeDoc = { body } as unknown as Document;
+
+  assert.equal(findSafeNonInteractiveTarget(buttonEl, fakeDoc), safeSection);
+  assert.equal(findSafeNonInteractiveTarget(paragraphEl, fakeDoc), paragraphEl);
+  assert.equal(findSafeNonInteractiveTarget(null, fakeDoc), body);
 });

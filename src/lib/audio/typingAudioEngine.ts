@@ -5,6 +5,11 @@ export interface GestureDiagnosticsContext {
   eventType: string;
   pointerType: string;
   isTrusted: boolean;
+  mockTouchStep?: "1/2" | "2/2";
+  clientX?: number;
+  clientY?: number;
+  targetElement?: string;
+  internalHandlerReceived?: boolean;
 }
 
 export interface AudioBufferLike {
@@ -97,9 +102,15 @@ const RESUME_STUCK_TIMEOUT_MS = 700;
 const IS_DEV =
   typeof process !== "undefined" && process.env.NODE_ENV === "development";
 
-function logAudioDebug(payload: Record<string, unknown>): void {
+function logAudioDebug(
+  payload: Record<string, unknown>,
+  mockTouchStep?: "1/2" | "2/2"
+): void {
   if (!IS_DEV) return;
-  console.debug("[nelis-audio]", payload);
+  const tag = mockTouchStep
+    ? `[AUTO MOCK TOUCH ${mockTouchStep}]`
+    : "[nelis-audio]";
+  console.debug(tag, payload);
 }
 
 function getDefaultAudioContextFactory(): (() => AudioContextLike | null) | null {
@@ -360,15 +371,32 @@ export class TypingAudioEngine {
     meta: Partial<GestureDiagnosticsContext> = {}
   ): Promise<boolean> {
     const eventId = meta.eventId ?? ++this.lastCorrelatedEventId;
+    const mockStep = meta.mockTouchStep;
+    const baseDiag: Record<string, unknown> = {
+      eventId,
+      eventType: meta.eventType ?? "unknown",
+      pointerType: meta.pointerType ?? "unknown",
+      isTrusted: meta.isTrusted ?? false,
+      internalHandlerReceived: meta.internalHandlerReceived ?? true,
+      preferenceEnabled: this.enabled,
+    };
+    if (meta.clientX !== undefined && meta.clientY !== undefined) {
+      baseDiag.coordinates = { x: meta.clientX, y: meta.clientY };
+    }
+    if (meta.targetElement) {
+      baseDiag.targetElement = meta.targetElement;
+    }
+
     if (this.disposed || !this.enabled) {
-      logAudioDebug({
-        eventId,
-        eventType: meta.eventType ?? "unknown",
-        pointerType: meta.pointerType ?? "unknown",
-        isTrusted: meta.isTrusted ?? false,
-        preferenceEnabled: this.enabled,
-        skippedReason: "disabled-or-disposed",
-      });
+      logAudioDebug(
+        {
+          ...baseDiag,
+          resumeAttempted: false,
+          audiblePlaybackPermitted: false,
+          skippedReason: "disabled-or-disposed",
+        },
+        mockStep
+      );
       return Promise.resolve(false);
     }
 
@@ -378,6 +406,16 @@ export class TypingAudioEngine {
     if (!hasWebAudio || !this.audioCtx) {
       this.unlocked = true;
       this.flushPendingRequests("fallback-unlock");
+      logAudioDebug(
+        {
+          ...baseDiag,
+          contextStateBefore: "fallback",
+          contextStateAfter: "fallback",
+          resumeAttempted: false,
+          audiblePlaybackPermitted: true,
+        },
+        mockStep
+      );
       return Promise.resolve(true);
     }
 
@@ -406,15 +444,16 @@ export class TypingAudioEngine {
         this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
       }
       this.flushPendingRequests("already-running");
-      logAudioDebug({
-        eventId,
-        eventType: meta.eventType ?? "gesture",
-        pointerType: meta.pointerType ?? "unknown",
-        isTrusted: meta.isTrusted ?? true,
-        contextStateBefore: stateBefore,
-        resumeCalledSync: false,
-        preferenceEnabled: this.enabled,
-      });
+      logAudioDebug(
+        {
+          ...baseDiag,
+          contextStateBefore: stateBefore,
+          contextStateAfter: ctx.state,
+          resumeAttempted: false,
+          audiblePlaybackPermitted: true,
+        },
+        mockStep
+      );
       return Promise.resolve(true);
     }
 
@@ -429,11 +468,17 @@ export class TypingAudioEngine {
             if (this.disposed) return;
             const runningNow = ctx.state === "running";
             this.unlocked = runningNow;
-            logAudioDebug({
-              eventId,
-              resumeOutcome: "resolved",
-              contextStateAfter: ctx.state,
-            });
+            logAudioDebug(
+              {
+                ...baseDiag,
+                contextStateBefore: stateBefore,
+                contextStateAfter: ctx.state,
+                resumeAttempted: true,
+                resumeOutcome: "resolved",
+                audiblePlaybackPermitted: runningNow,
+              },
+              mockStep
+            );
             if (runningNow && this.enabled) {
               this.syncMasterGain(1);
               this.flushPendingRequests("resume-resolved");
@@ -442,11 +487,17 @@ export class TypingAudioEngine {
           .catch(() => {
             this.resumePromise = null;
             this.unlocked = false;
-            logAudioDebug({
-              eventId,
-              resumeOutcome: "rejected",
-              contextStateAfter: ctx.state,
-            });
+            logAudioDebug(
+              {
+                ...baseDiag,
+                contextStateBefore: stateBefore,
+                contextStateAfter: ctx.state,
+                resumeAttempted: true,
+                resumeOutcome: "rejected",
+                audiblePlaybackPermitted: false,
+              },
+              mockStep
+            );
           });
       } catch {
         this.resumePromise = null;
@@ -461,15 +512,17 @@ export class TypingAudioEngine {
       this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
     }
 
-    logAudioDebug({
-      eventId,
-      eventType: meta.eventType ?? "gesture",
-      pointerType: meta.pointerType ?? "unknown",
-      isTrusted: meta.isTrusted ?? true,
-      contextStateBefore: stateBefore,
-      resumeCalledSync,
-      preferenceEnabled: this.enabled,
-    });
+    logAudioDebug(
+      {
+        ...baseDiag,
+        contextStateBefore: stateBefore,
+        contextStateAfter: ctx.state,
+        resumeAttempted: true,
+        resumeCalledSync,
+        audiblePlaybackPermitted: (ctx.state as string) === "running",
+      },
+      mockStep
+    );
 
     if (this.resumePromise) {
       return this.resumePromise.then(() => this.isAudioUnlocked());

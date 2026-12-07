@@ -47,8 +47,11 @@ src/
       usePrefersReducedMotion.ts        # SSR-safe reduced-motion subscription
     audio/
       types.ts                          # Audio state & cue architectural contract
-      typingAudioEngine.ts              # Shared Web Audio engine (default ON, respects explicit mute)
+      typingAudioEngine.ts              # Shared Web Audio engine (default ON, synchronous prime/queue)
       useSoundPreference.ts             # Persistent global sound preference store (default ON)
+    interaction/
+      useAutomaticMockTouches.ts        # Viewport-centre diagnostic double mock-touch sequence on load
+      useSingleTapActivation.ts         # Single-tap touch pointerup / synthetic-click deduplication
     flower/
       awakeningRenderer.ts              # Single-context WebGL pollen, demo ring, ripple & curved stream
       stargazerGeometry.ts              # 4-flower & 4-stem procedural geometry with per-vertex metadata

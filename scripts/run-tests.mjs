@@ -10,6 +10,7 @@ const OUT_DIR = path.join(os.tmpdir(), `nelis-story-test-${process.pid}`);
 const FILES = [
   "src/lib/audio/useSoundPreference.ts",
   "src/lib/audio/typingAudioEngine.ts",
+  "src/lib/interaction/useAutomaticMockTouches.ts",
   "tests/typingAudioEngine.test.ts",
 ];
 
