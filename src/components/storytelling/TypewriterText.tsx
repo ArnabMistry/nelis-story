@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { segmentGraphemes } from "@/lib/animation/typewriter";
 
@@ -23,6 +23,8 @@ interface TypewriterTextProps {
   /** When true, fades surrounding text to opacity 0 while preserving the highlighted word in place. */
   dissolveSurrounding?: boolean;
   dissolveMs?: number;
+  /** Fired once per newly revealed visible character (excludes whitespace and invisible glyphs). */
+  onCharacterTyped?: (char: string, index: number) => void;
 }
 
 interface GraphemeCell {
@@ -123,6 +125,12 @@ function findCursorAnchor(
   return null;
 }
 
+function isAudibleCharacter(char: string): boolean {
+  if (!char) return false;
+  // Exclude spaces, newlines, tabs, and zero-width / format characters
+  return !/^[\s\u200B-\u200D\u2060\uFEFF]+$/.test(char);
+}
+
 export function TypewriterText({
   text,
   revealedCount,
@@ -134,12 +142,37 @@ export function TypewriterText({
   highlight,
   dissolveSurrounding = false,
   dissolveMs,
+  onCharacterTyped,
 }: TypewriterTextProps) {
   const display = useMemo(
     () => buildDisplayLines(text, highlight),
     [highlight, text]
   );
   const safeCount = Math.max(0, Math.min(revealedCount, display.totalGraphemes));
+
+  const onCharacterTypedRef = useRef(onCharacterTyped);
+  const prevRevealedCountRef = useRef(0);
+
+  useEffect(() => {
+    onCharacterTypedRef.current = onCharacterTyped;
+  }, [onCharacterTyped]);
+
+  useEffect(() => {
+    if (!visible || !isTyping || reducedMotion) {
+      prevRevealedCountRef.current = safeCount;
+      return;
+    }
+
+    if (safeCount > prevRevealedCountRef.current) {
+      for (let i = prevRevealedCountRef.current; i < safeCount; i++) {
+        const ch = display.graphemes[i];
+        if (ch && isAudibleCharacter(ch)) {
+          onCharacterTypedRef.current?.(ch, i);
+        }
+      }
+    }
+    prevRevealedCountRef.current = safeCount;
+  }, [safeCount, visible, isTyping, reducedMotion, display.graphemes]);
 
   const transitionMs = visible
     ? reducedMotion

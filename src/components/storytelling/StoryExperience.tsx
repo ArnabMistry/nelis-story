@@ -12,6 +12,7 @@ import {
   segmentGraphemes,
 } from "@/lib/animation/typewriter";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
+import { TypingAudioEngine } from "@/lib/audio/typingAudioEngine";
 import type {
   FlowerInteractionState,
   OpeningBeat,
@@ -64,7 +65,9 @@ export function StoryExperience() {
     useState<FlowerInteractionState>("single");
   const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
   const [heartOrigin, setHeartOrigin] = useState<ScreenOrigin | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const letterBloomRef = useRef(0);
+  const typingAudioRef = useRef<TypingAudioEngine | null>(null);
 
   const pointerInputRef = useRef<AwakeningPointerInput>({
     isHolding: false,
@@ -89,6 +92,39 @@ export function StoryExperience() {
     }
     return null;
   }, [state]);
+
+  // Initialize and preload reusable typing audio engine cleanly without autoplay
+  useEffect(() => {
+    const engine = new TypingAudioEngine();
+    typingAudioRef.current = engine;
+    engine.preload();
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        engine.stopActiveVoices();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      engine.dispose();
+      typingAudioRef.current = null;
+    };
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    const engine = typingAudioRef.current;
+    const nextEnabled = !soundEnabled;
+    setSoundEnabled(nextEnabled);
+    if (engine) {
+      void engine.setEnabledFromGesture(nextEnabled);
+    }
+  }, [soundEnabled]);
+
+  const handleCharacterTyped = useCallback(() => {
+    typingAudioRef.current?.playKeyPress();
+  }, []);
 
   const graphemes = useMemo(
     () => (activeBeat ? segmentGraphemes(activeBeat.text) : []),
@@ -437,6 +473,7 @@ export function StoryExperience() {
       return;
     }
 
+    typingAudioRef.current?.stopActiveVoices();
     pointerInputRef.current = {
       isHolding: false,
       clientX: 0,
@@ -458,6 +495,7 @@ export function StoryExperience() {
   }, [state]);
 
   const handleReplay = useCallback(() => {
+    typingAudioRef.current?.resetForReplay();
     pointerInputRef.current = {
       isHolding: false,
       clientX: 0,
@@ -564,11 +602,28 @@ export function StoryExperience() {
                   highlight={activeBeat.highlight}
                   dissolveSurrounding={state === "name-retention"}
                   dissolveMs={ANIMATION_TIMING.nameRetentionDissolveMs}
+                  onCharacterTyped={handleCharacterTyped}
                 />
               )}
           </div>
 
-          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex items-center justify-center gap-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            {!reducedMotion && (
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                aria-pressed={soundEnabled}
+                className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
+                aria-label={
+                  soundEnabled
+                    ? "Mute opening typing sound"
+                    : "Enable opening typing sound"
+                }
+              >
+                {soundEnabled ? "Sound on" : "Sound off"}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleSkipOpening}
