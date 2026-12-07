@@ -115,6 +115,9 @@ export interface AudioContextLike {
 export interface TypingAudioOptions {
   src?: string;
   awakeningSrc?: string;
+  bouquetRevealSrc?: string;
+  heartLaunchSrc?: string;
+  heartBurstSrc?: string;
   baseVolume?: number;
   awakeningVolume?: number;
   minIntervalMs?: number;
@@ -131,8 +134,27 @@ export interface TypingAudioOptions {
 
 export type AwakeningPlaybackState = "idle" | "holding" | "committed";
 
+export type CinematicSfxId =
+  | "bouquet-reveal"
+  | "heart-launch"
+  | "heart-burst";
+
+export interface CinematicSfxPlayOptions {
+  triggerSource?: TriggerSource;
+  isTrusted?: boolean;
+  dedupKey?: string;
+  volume?: number;
+  offsetSec?: number;
+  maxDurationSec?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+}
+
 const DEFAULT_SRC = "/audio/sfx/typing-key.mp3";
 const DEFAULT_AWAKENING_SRC = "/audio/sfx/energy-transfer.mp3";
+const DEFAULT_BOUQUET_REVEAL_SRC = "/audio/sfx/bouquet-message-reveal.mp3";
+const DEFAULT_HEART_LAUNCH_SRC = "/audio/sfx/heart-firework-launch.mp3";
+const DEFAULT_HEART_BURST_SRC = "/audio/sfx/heart-firework-burst.mp3";
 const DEFAULT_BASE_VOLUME = 0.12;
 const DEFAULT_AWAKENING_VOLUME = 0.28;
 const DEFAULT_MIN_INTERVAL_MS = 32;
@@ -141,6 +163,60 @@ const MAX_CONCURRENT_VOICES = 3;
 const EARLY_CANCEL_FADE_SEC = 0.16;
 const MAX_PENDING_TYPING_AGE_MS = 220;
 const RESUME_STUCK_TIMEOUT_MS = 700;
+const SFX_DEBOUNCE_WINDOW_MS = 320;
+const MAX_BOUQUET_REVEAL_SEC = 5.0;
+
+interface SfxCuePreset {
+  src: string;
+  assetName: string;
+  defaultVolume: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+  maxDurationSec?: number;
+  maxPendingAgeMs: number;
+  trimLeadingSilenceSec: number;
+}
+
+interface SfxCueState {
+  id: CinematicSfxId;
+  preset: SfxCuePreset;
+  rawFetchPromise: Promise<ArrayBuffer | null> | null;
+  decodePromise: Promise<AudioBufferLike | null> | null;
+  decodedBuffer: AudioBufferLike | null;
+  pendingRequest: {
+    requestedAtMs: number;
+    requestId: number;
+    triggerSource: TriggerSource;
+    isTrusted: boolean;
+    options: CinematicSfxPlayOptions;
+  } | null;
+  activeVoice: {
+    requestId: number;
+    source: AudioBufferSourceNodeLike;
+    gain: GainNodeLike;
+    individualGain: number;
+  } | null;
+  fallbackEl: HTMLAudioElement | null;
+  fallbackEndTimer: number | null;
+}
+
+function detectCueOnsetTrimSec(
+  buffer: AudioBufferLike,
+  maxTrimSec: number
+): number {
+  if (maxTrimSec <= 0) return 0;
+  const sampleRate = buffer.sampleRate || 44100;
+  const channel = buffer.getChannelData(0);
+  const scanLimit = Math.min(channel.length, Math.floor(sampleRate * maxTrimSec));
+  const threshold = 0.003;
+
+  for (let i = 0; i < scanLimit; i++) {
+    if (Math.abs(channel[i]) >= threshold) {
+      return Math.max(0, i / sampleRate - 0.002);
+    }
+  }
+  return 0;
+}
 
 const DEFAULT_DIAGNOSTICS_ENABLED =
   typeof process !== "undefined" && process.env.NODE_ENV === "development";
@@ -250,6 +326,11 @@ export class TypingAudioEngine {
   private awakeningState: AwakeningPlaybackState = "idle";
   private awakeningSessionId = 0;
 
+  // Shared state for Chapter 2 cinematic cues (bouquet reveal shimmer, heart launch, firework burst)
+  private readonly sfxStates: Record<CinematicSfxId, SfxCueState>;
+  private playedSfxKeys = new Set<string>();
+  private lastSfxTriggeredAtMs: Partial<Record<CinematicSfxId, number>> = {};
+
   // Fallback HTMLAudio pool ONLY when Web Audio AudioContext API is completely unavailable
   private fallbackPool: HTMLAudioElement[] | null = null;
   private fallbackCursor = 0;
@@ -279,6 +360,52 @@ export class TypingAudioEngine {
         ? (input: string) => window.fetch(input)
         : null);
     this.enabled = options.initialEnabled ?? readStoredSoundEnabled();
+
+    const makeCueState = (
+      id: CinematicSfxId,
+      preset: SfxCuePreset
+    ): SfxCueState => ({
+      id,
+      preset,
+      rawFetchPromise: null,
+      decodePromise: null,
+      decodedBuffer: null,
+      pendingRequest: null,
+      activeVoice: null,
+      fallbackEl: null,
+      fallbackEndTimer: null,
+    });
+
+    this.sfxStates = {
+      "bouquet-reveal": makeCueState("bouquet-reveal", {
+        src: options.bouquetRevealSrc ?? DEFAULT_BOUQUET_REVEAL_SRC,
+        assetName: "bouquet-message-reveal.mp3",
+        defaultVolume: 0.26,
+        fadeInSec: 0.25,
+        fadeOutSec: 0.45,
+        maxDurationSec: MAX_BOUQUET_REVEAL_SEC,
+        maxPendingAgeMs: 800,
+        trimLeadingSilenceSec: 0,
+      }),
+      "heart-launch": makeCueState("heart-launch", {
+        src: options.heartLaunchSrc ?? DEFAULT_HEART_LAUNCH_SRC,
+        assetName: "heart-firework-launch.mp3",
+        defaultVolume: 0.24,
+        fadeInSec: 0.015,
+        fadeOutSec: 0.16,
+        maxPendingAgeMs: 450,
+        trimLeadingSilenceSec: 0.025,
+      }),
+      "heart-burst": makeCueState("heart-burst", {
+        src: options.heartBurstSrc ?? DEFAULT_HEART_BURST_SRC,
+        assetName: "heart-firework-burst.mp3",
+        defaultVolume: 0.23,
+        fadeInSec: 0.008,
+        fadeOutSec: 0.22,
+        maxPendingAgeMs: 450,
+        trimLeadingSilenceSec: 0.032,
+      }),
+    };
 
     this.emitDiag({
       requestId: this.nextRequestId++,
@@ -448,6 +575,7 @@ export class TypingAudioEngine {
     const ctxState = this.getContextState();
     if (hidden) {
       this.stopActiveVoices();
+      this.stopAllSfx();
       this.emitDiag({
         requestId: this.nextRequestId++,
         assetName: "lifecycle",
@@ -642,6 +770,19 @@ export class TypingAudioEngine {
     }
     if (!this.awakeningBuffer && !this.decodeAwakeningPromise) {
       this.decodeAwakeningPromise = this.loadAndDecodeAwakeningBuffer();
+    }
+
+    // Re-trigger decode if any pending cinematic SFX arrived while context existed without buffer
+    const cueIds: CinematicSfxId[] = [
+      "bouquet-reveal",
+      "heart-launch",
+      "heart-burst",
+    ];
+    for (let i = 0; i < cueIds.length; i++) {
+      const cue = this.sfxStates[cueIds[i]];
+      if (cue.pendingRequest && !cue.decodedBuffer && !cue.decodePromise) {
+        cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+      }
     }
 
     // Clear stalled resume OR supersede an earlier untrusted mock resume when a real trusted gesture arrives
@@ -856,6 +997,34 @@ export class TypingAudioEngine {
         );
       }
     }
+
+    // 3. Flush fresh pending cinematic SFX cues if context unlocked cleanly in time
+    const cueIds: CinematicSfxId[] = [
+      "bouquet-reveal",
+      "heart-launch",
+      "heart-burst",
+    ];
+    for (let i = 0; i < cueIds.length; i++) {
+      const cue = this.sfxStates[cueIds[i]];
+      if (!cue.pendingRequest) continue;
+      const req = cue.pendingRequest;
+      const ageMs = performance.now() - req.requestedAtMs;
+      if (ageMs > cue.preset.maxPendingAgeMs) {
+        cue.pendingRequest = null;
+        continue;
+      }
+      if (cue.decodedBuffer) {
+        cue.pendingRequest = null;
+        this.startSfxBufferSource(
+          cue,
+          cue.decodedBuffer,
+          req.requestId,
+          req.triggerSource,
+          req.options,
+          reason
+        );
+      }
+    }
   }
 
   /**
@@ -875,6 +1044,7 @@ export class TypingAudioEngine {
       this.pendingAwakeningRequest = null;
       this.stopActiveVoices();
       this.stopAwakeningImmediate();
+      this.stopAllSfx();
       this.syncMasterGain(0);
       this.emitDiag({
         requestId: meta.eventId ?? this.nextRequestId++,
@@ -1579,10 +1749,13 @@ export class TypingAudioEngine {
     }
   }
 
-  /** Clears transient typing and awakening audio on replay while preserving preference. */
+  /** Clears transient typing, awakening, and cinematic SFX on replay while keeping decoded caches & preference. */
   public resetForReplay(): void {
     this.stopActiveVoices();
     this.stopAwakeningImmediate();
+    this.stopAllSfx();
+    this.playedSfxKeys.clear();
+    this.lastSfxTriggeredAtMs = {};
     if (this.enabled) {
       this.syncMasterGain(1);
     }
@@ -1602,6 +1775,430 @@ export class TypingAudioEngine {
       masterGain: this.getMasterGainValue(),
       lifecycleEvent: "replay",
     });
+  }
+
+  /**
+   * Preloads Chapter 2/3 cinematic SFX buffers lazily without blocking the opening story.
+   * Reuses existing raw/decoded caches across replays.
+   */
+  public preloadSfxCues(
+    cueIds: CinematicSfxId[] = ["bouquet-reveal", "heart-launch", "heart-burst"]
+  ): void {
+    if (this.disposed) return;
+
+    for (let i = 0; i < cueIds.length; i++) {
+      const cue = this.sfxStates[cueIds[i]];
+      if (!cue) continue;
+      this.fetchSfxRawBytes(cue);
+      if (this.audioCtx && !cue.decodedBuffer && !cue.decodePromise) {
+        cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+      }
+    }
+  }
+
+  private fetchSfxRawBytes(cue: SfxCueState): Promise<ArrayBuffer | null> | null {
+    if (!this.fetchFn) return null;
+    if (!cue.rawFetchPromise) {
+      const task = this.fetchFn(cue.preset.src)
+        .then((res) => {
+          if (!res.ok) {
+            if (cue.rawFetchPromise === task) {
+              cue.rawFetchPromise = null;
+            }
+            return null;
+          }
+          return res.arrayBuffer();
+        })
+        .catch(() => {
+          if (cue.rawFetchPromise === task) {
+            cue.rawFetchPromise = null;
+          }
+          return null;
+        });
+      cue.rawFetchPromise = task;
+    }
+    return cue.rawFetchPromise;
+  }
+
+  private async loadAndDecodeSfxBuffer(
+    cue: SfxCueState
+  ): Promise<AudioBufferLike | null> {
+    const task = (async (): Promise<AudioBufferLike | null> => {
+      try {
+        const rawPromise = this.fetchSfxRawBytes(cue);
+        const raw = rawPromise ? await rawPromise : null;
+        if (!raw || !this.audioCtx || this.disposed) {
+          return null;
+        }
+        const decoded = await this.audioCtx.decodeAudioData(raw.slice(0));
+        if (this.disposed) return null;
+        cue.decodedBuffer = decoded;
+
+        if (
+          cue.pendingRequest &&
+          this.enabled &&
+          this.audioCtx.state === "running"
+        ) {
+          const req = cue.pendingRequest;
+          cue.pendingRequest = null;
+          const ageMs = performance.now() - req.requestedAtMs;
+          if (ageMs <= cue.preset.maxPendingAgeMs) {
+            this.startSfxBufferSource(
+              cue,
+              decoded,
+              req.requestId,
+              req.triggerSource,
+              req.options,
+              "sfx-decoded"
+            );
+          }
+        }
+        return decoded;
+      } catch {
+        return null;
+      }
+    })();
+
+    const result = await task;
+    if (!result && cue.decodePromise) {
+      cue.decodePromise = null;
+    }
+    return result;
+  }
+
+  /**
+   * Plays a preloaded/decoded cinematic SFX once per deduplication key on the shared AudioContext.
+   * Respects mute, creates a fresh single-use AudioBufferSourceNode + individual GainNode, and
+   * disconnects cleanly when finished.
+   */
+  public playSfxCue(
+    cueId: CinematicSfxId,
+    options: CinematicSfxPlayOptions = {}
+  ): void {
+    const cue = this.sfxStates[cueId];
+    if (!cue) return;
+
+    const requestId = this.nextRequestId++;
+    const triggerSource = options.triggerSource ?? "lifecycle";
+    const isTrusted = options.isTrusted ?? false;
+    const dedupToken = options.dedupKey ? `${cueId}:${options.dedupKey}` : null;
+
+    if (this.disposed || !this.enabled) {
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource,
+        isTrusted,
+        outcome: "rejected",
+        contextStateBefore: this.getContextState(),
+        contextStateAfter: this.getContextState(),
+        resumeCalled: false,
+        bufferDecoded: Boolean(cue.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        detail: { reason: "disabled-or-disposed", cueId },
+      });
+      return;
+    }
+
+    const nowMs = performance.now();
+    const lastAt = this.lastSfxTriggeredAtMs[cueId] ?? 0;
+    if (
+      (dedupToken && this.playedSfxKeys.has(dedupToken)) ||
+      (lastAt > 0 && nowMs - lastAt < SFX_DEBOUNCE_WINDOW_MS)
+    ) {
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource,
+        isTrusted,
+        outcome: "rejected",
+        contextStateBefore: this.getContextState(),
+        contextStateAfter: this.getContextState(),
+        resumeCalled: false,
+        bufferDecoded: Boolean(cue.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        detail: { reason: "duplicate-prevented", cueId, dedupToken },
+      });
+      return;
+    }
+
+    this.lastSfxTriggeredAtMs[cueId] = nowMs;
+    if (dedupToken) {
+      this.playedSfxKeys.add(dedupToken);
+    }
+
+    if (this.useFallback) {
+      if (!this.unlocked) return;
+      this.playSfxFallback(cue, options, requestId, triggerSource, isTrusted);
+      return;
+    }
+
+    if (!this.audioCtx) {
+      this.ensureAudioContextInitialized();
+    }
+    const ctx = this.audioCtx;
+    if (ctx && !cue.decodedBuffer && !cue.decodePromise) {
+      cue.decodePromise = this.loadAndDecodeSfxBuffer(cue);
+    }
+
+    if (!ctx || ctx.state !== "running" || !cue.decodedBuffer) {
+      cue.pendingRequest = {
+        requestedAtMs: nowMs,
+        requestId,
+        triggerSource,
+        isTrusted,
+        options,
+      };
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource,
+        isTrusted,
+        outcome: "queued",
+        contextStateBefore: ctx?.state ?? "uninitialized",
+        contextStateAfter: ctx?.state ?? "uninitialized",
+        resumeCalled: false,
+        bufferDecoded: Boolean(cue.decodedBuffer),
+        freshSourceCreated: false,
+        sourceStarted: false,
+        individualGain: null,
+        masterGain: this.getMasterGainValue(),
+        detail: { cueId },
+      });
+      return;
+    }
+
+    this.startSfxBufferSource(
+      cue,
+      cue.decodedBuffer,
+      requestId,
+      triggerSource,
+      options,
+      "immediate"
+    );
+  }
+
+  private startSfxBufferSource(
+    cue: SfxCueState,
+    buffer: AudioBufferLike,
+    requestId: number,
+    triggerSource: TriggerSource,
+    options: CinematicSfxPlayOptions,
+    detailReason: string
+  ): void {
+    const ctx = this.audioCtx;
+    const master = this.masterGain;
+    if (!ctx || !master || ctx.state !== "running" || this.disposed || !this.enabled) {
+      return;
+    }
+
+    this.syncMasterGain(1);
+
+    if (cue.activeVoice) {
+      const prev = cue.activeVoice;
+      cue.activeVoice = null;
+      this.stopVoiceCleanly(prev.source, prev.gain, ctx.currentTime);
+    }
+
+    try {
+      const baseOffset =
+        options.offsetSec ?? detectCueOnsetTrimSec(buffer, cue.preset.trimLeadingSilenceSec);
+      const startOffset = Math.max(0, Math.min(baseOffset, Math.max(0, buffer.duration - 0.05)));
+      const remainingDur = Math.max(0.05, buffer.duration - startOffset);
+      const capSec = options.maxDurationSec ?? cue.preset.maxDurationSec;
+      const playSec =
+        capSec !== undefined ? Math.min(remainingDur, Math.max(0.05, capSec)) : remainingDur;
+
+      const peakGain = Math.max(0, Math.min(1, options.volume ?? cue.preset.defaultVolume));
+      const fadeInSec = Math.min(options.fadeInSec ?? cue.preset.fadeInSec, playSec * 0.35);
+      const fadeOutSec = Math.min(
+        options.fadeOutSec ?? cue.preset.fadeOutSec,
+        Math.max(0, playSec - fadeInSec - 0.02)
+      );
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = false;
+
+      const voiceGain = ctx.createGain();
+      const now = ctx.currentTime;
+      if (fadeInSec > 0) {
+        voiceGain.gain.setValueAtTime(0.0001, now);
+        voiceGain.gain.linearRampToValueAtTime(peakGain, now + fadeInSec);
+      } else {
+        voiceGain.gain.setValueAtTime(peakGain, now);
+      }
+
+      if (fadeOutSec > 0) {
+        const fadeStart = now + Math.max(fadeInSec, playSec - fadeOutSec);
+        voiceGain.gain.setValueAtTime(peakGain, fadeStart);
+        voiceGain.gain.linearRampToValueAtTime(0.0001, now + playSec);
+      }
+
+      source.connect(voiceGain);
+      voiceGain.connect(master);
+
+      const voiceEntry = {
+        requestId,
+        source,
+        gain: voiceGain,
+        individualGain: peakGain,
+      };
+      cue.activeVoice = voiceEntry;
+
+      source.onended = () => {
+        if (cue.activeVoice === voiceEntry) {
+          cue.activeVoice = null;
+        }
+        try {
+          source.disconnect();
+          voiceGain.disconnect();
+        } catch {
+          // Ignore cleanup errors on already-disconnected nodes
+        }
+        this.emitDiag({
+          requestId,
+          assetName: cue.preset.assetName,
+          triggerSource,
+          isTrusted: options.isTrusted ?? false,
+          outcome: "completed",
+          contextStateBefore: ctx.state,
+          contextStateAfter: ctx.state,
+          resumeCalled: false,
+          bufferDecoded: true,
+          freshSourceCreated: false,
+          sourceStarted: true,
+          individualGain: peakGain,
+          masterGain: this.getMasterGainValue(),
+          sourceLifecycle: "ended",
+          detail: { cueId: cue.id },
+        });
+      };
+
+      source.start(now, startOffset, playSec);
+
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource,
+        isTrusted: options.isTrusted ?? false,
+        outcome: "accepted",
+        contextStateBefore: ctx.state,
+        contextStateAfter: ctx.state,
+        resumeCalled: false,
+        bufferDecoded: true,
+        freshSourceCreated: true,
+        sourceStarted: true,
+        individualGain: peakGain,
+        masterGain: this.getMasterGainValue(),
+        sourceLifecycle: "started",
+        detail: {
+          cueId: cue.id,
+          reason: detailReason,
+          offsetSec: Number(startOffset.toFixed(4)),
+          durationSec: Number(playSec.toFixed(4)),
+        },
+      });
+    } catch {
+      // Non-fatal fallback guard
+    }
+  }
+
+  private playSfxFallback(
+    cue: SfxCueState,
+    options: CinematicSfxPlayOptions,
+    requestId: number,
+    triggerSource: TriggerSource,
+    isTrusted: boolean
+  ): void {
+    if (typeof Audio === "undefined") return;
+    try {
+      this.stopSfxCue(cue.id);
+      const el = cue.fallbackEl ?? new Audio(cue.preset.src);
+      el.preload = "auto";
+      cue.fallbackEl = el;
+      const startOffset = options.offsetSec ?? 0;
+      const capSec = options.maxDurationSec ?? cue.preset.maxDurationSec;
+      const volume = Math.max(0, Math.min(1, options.volume ?? cue.preset.defaultVolume));
+      el.volume = volume;
+      el.currentTime = startOffset;
+      void el.play().catch(() => {});
+
+      if (capSec !== undefined && typeof window !== "undefined") {
+        cue.fallbackEndTimer = window.setTimeout(() => {
+          cue.fallbackEndTimer = null;
+          try {
+            el.pause();
+            el.currentTime = 0;
+          } catch {
+            // Ignore
+          }
+        }, Math.round(capSec * 1000));
+      }
+
+      this.emitDiag({
+        requestId,
+        assetName: cue.preset.assetName,
+        triggerSource,
+        isTrusted,
+        outcome: "accepted",
+        contextStateBefore: "fallback",
+        contextStateAfter: "fallback",
+        resumeCalled: false,
+        bufferDecoded: false,
+        freshSourceCreated: false,
+        sourceStarted: true,
+        individualGain: volume,
+        masterGain: null,
+        sourceLifecycle: "started",
+        detail: { cueId: cue.id, fallback: true },
+      });
+    } catch {
+      // Ignore fallback error
+    }
+  }
+
+  /** Stops a single active or queued cinematic SFX cue cleanly. */
+  public stopSfxCue(cueId: CinematicSfxId): void {
+    const cue = this.sfxStates[cueId];
+    if (!cue) return;
+    cue.pendingRequest = null;
+
+    if (cue.activeVoice && this.audioCtx) {
+      const { source, gain } = cue.activeVoice;
+      cue.activeVoice = null;
+      this.stopVoiceCleanly(source, gain, this.audioCtx.currentTime);
+    }
+    if (cue.fallbackEndTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(cue.fallbackEndTimer);
+      cue.fallbackEndTimer = null;
+    }
+    if (cue.fallbackEl) {
+      try {
+        cue.fallbackEl.pause();
+        cue.fallbackEl.currentTime = 0;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  /** Stops all active or queued cinematic SFX cues cleanly. */
+  public stopAllSfx(): void {
+    const cueIds: CinematicSfxId[] = [
+      "bouquet-reveal",
+      "heart-launch",
+      "heart-burst",
+    ];
+    for (let i = 0; i < cueIds.length; i++) {
+      this.stopSfxCue(cueIds[i]);
+    }
   }
 
   public dispose(): void {
@@ -1624,6 +2221,7 @@ export class TypingAudioEngine {
     this.disposed = true;
     this.stopActiveVoices();
     this.stopAwakeningImmediate();
+    this.stopAllSfx();
     try {
       this.audioCtx?.removeEventListener?.(
         "statechange",
@@ -1646,5 +2244,20 @@ export class TypingAudioEngine {
     this.decodeAwakeningPromise = null;
     this.fallbackPool = null;
     this.awakeningFallbackEl = null;
+    const cueIds: CinematicSfxId[] = [
+      "bouquet-reveal",
+      "heart-launch",
+      "heart-burst",
+    ];
+    for (let i = 0; i < cueIds.length; i++) {
+      const cue = this.sfxStates[cueIds[i]];
+      cue.decodedBuffer = null;
+      cue.rawFetchPromise = null;
+      cue.decodePromise = null;
+      cue.pendingRequest = null;
+      cue.activeVoice = null;
+      cue.fallbackEl = null;
+    }
+    this.playedSfxKeys.clear();
   }
 }
