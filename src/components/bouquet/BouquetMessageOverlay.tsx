@@ -13,6 +13,7 @@ interface BouquetMessageOverlayProps {
   /** Dissolves the message and heart smoothly as the spark launches skyward. */
   dissolving: boolean;
   reducedMotion: boolean;
+  onRevealStart?: () => void;
   onAllLinesWritten?: () => void;
   onHeartReady?: () => void;
   onHeartActivated?: (origin: ScreenOrigin) => void;
@@ -102,6 +103,7 @@ export function BouquetMessageOverlay({
   active,
   dissolving,
   reducedMotion,
+  onRevealStart,
   onAllLinesWritten,
   onHeartReady,
   onHeartActivated,
@@ -113,8 +115,13 @@ export function BouquetMessageOverlay({
   const [showHeart, setShowHeart] = useState(false);
   const [heartActivated, setHeartActivated] = useState(false);
 
+  const onRevealStartRef = useRef(onRevealStart);
   const onAllLinesWrittenRef = useRef(onAllLinesWritten);
   const onHeartActivatedRef = useRef(onHeartActivated);
+
+  useEffect(() => {
+    onRevealStartRef.current = onRevealStart;
+  }, [onRevealStart]);
 
   useEffect(() => {
     onAllLinesWrittenRef.current = onAllLinesWritten;
@@ -165,6 +172,7 @@ export function BouquetMessageOverlay({
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) {
+      onRevealStartRef.current?.();
       parsedLines.forEach((_, lineIdx) => {
         spanRefs.current[lineIdx]?.forEach((el) => {
           if (el) el.style.opacity = "1";
@@ -226,6 +234,7 @@ export function BouquetMessageOverlay({
     let lineCompleted = false;
     let postPauseElapsed = 0;
     let allWritten = false;
+    let revealStartedTriggered = false;
     let heartTriggered = false;
     let totalTime = 0;
     let rafId = 0;
@@ -262,6 +271,10 @@ export function BouquetMessageOverlay({
 
       // 1. Light-writing reveal for Lines 1..3
       if (!allWritten && lineIndex < parsedLines.length) {
+        if (!revealStartedTriggered) {
+          revealStartedTriggered = true;
+          onRevealStartRef.current?.();
+        }
         const current = parsedLines[lineIndex];
         const total = current.graphemes.length;
 

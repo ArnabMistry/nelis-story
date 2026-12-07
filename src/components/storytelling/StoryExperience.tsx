@@ -477,6 +477,12 @@ export function StoryExperience() {
   const handleFlowerInitialReady = useCallback(() => {
     setFlowerReady(true);
     setFlowerInteractionState("single");
+    // Preload Chapter 2/3 SFX cleanly after opening sequence finishes without delaying initial story
+    typingAudioRef.current?.preloadSfxCues([
+      "bouquet-reveal",
+      "heart-launch",
+      "heart-burst",
+    ]);
     setState((current) =>
       current === "flower-intro" ? "flower-interactive" : current
     );
@@ -674,20 +680,49 @@ export function StoryExperience() {
     [awaitingAwakening, flowerReady]
   );
 
+  const handleBouquetRevealStart = useCallback(() => {
+    typingAudioRef.current?.playSfxCue("bouquet-reveal", {
+      triggerSource: "lifecycle",
+      dedupKey: `bouquet-reveal-${runKey}`,
+    });
+  }, [runKey]);
+
   const handleHeartReady = useCallback(() => {
     setState((current) =>
       current === "bouquet-message" ? "heart-ready" : current
     );
   }, []);
 
-  const handleHeartActivated = useCallback((origin: ScreenOrigin) => {
-    setHeartOrigin(origin);
-    setState("heart-journey");
-  }, []);
+  const handleHeartActivated = useCallback(
+    (origin: ScreenOrigin) => {
+      const engine = typingAudioRef.current;
+      if (engine) {
+        engine.stopSfxCue("bouquet-reveal");
+        void engine.unlockSyncFromGesture({
+          eventType: "heart-activate",
+          pointerType: "touch",
+          triggerSource: "pointer",
+          isTrusted: true,
+        });
+        engine.playSfxCue("heart-launch", {
+          triggerSource: "pointer",
+          isTrusted: true,
+          dedupKey: `heart-launch-${runKey}`,
+        });
+      }
+      setHeartOrigin(origin);
+      setState("heart-journey");
+    },
+    [runKey]
+  );
 
   const handleFireworkStart = useCallback(() => {
+    typingAudioRef.current?.playSfxCue("heart-burst", {
+      triggerSource: "lifecycle",
+      dedupKey: `heart-burst-${runKey}`,
+    });
     setState("firework");
-  }, []);
+  }, [runKey]);
 
   const handleLetterEntered = useCallback(() => {
     setState("anniversary-letter");
@@ -1051,6 +1086,7 @@ export function StoryExperience() {
               active={bouquetMessageActive}
               dissolving={isDissolvingToLetter}
               reducedMotion={reducedMotion}
+              onRevealStart={handleBouquetRevealStart}
               onHeartReady={handleHeartReady}
               onHeartActivated={handleHeartActivated}
             />
