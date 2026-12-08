@@ -27,19 +27,15 @@ interface CosmicPreludeProps {
   onComplete: () => void;
 }
 
-const COSMIC_STAR_COLORS: [string, string, string] = [
-  "#F5EDE4",
-  "#E8D3B4",
-  "#B21F3B",
-];
+const COSMIC_STAR_COLORS: string[] = ["#F5EDE4", "#E8D3B4", "#B21F3B"];
 
 /**
  * Scene 0 — The First Convergence:
- * Two independent celestial stars orbit quietly around a softly breathing central
- * core until the visitor's first genuine touch/click/keypress triggers synchronous
- * audio unlock, an exact touch-origin light disturbance, opposing spiral convergence,
- * star-birth bloom, and a serene collapse to a single warm-white point before fading
- * seamlessly into the existing opening typewriter story.
+ * Preserves the original WebGL2 Galaxy (deep-space background) and Orb (restrained
+ * gravitational core) while orchestrating two distant protagonist stars on sweeping
+ * diagonal paths joined by an invisible curved gravitational thread that awakens on
+ * the visitor's first genuine touch, spiraling both stars into a singular celestial
+ * convergence before dissolving cleanly into the existing typewriter opening.
  */
 export function CosmicPrelude({
   reducedMotion,
@@ -53,13 +49,17 @@ export function CosmicPrelude({
   const [webglFallback, setWebglFallback] = useState(false);
   const webglFallbackRef = useRef(false);
 
-  // Timeline progress refs mutated at 60Hz by GSAP (zero per-frame React re-renders)
+  // Timeline refs mutated at 60Hz by GSAP without triggering React re-renders
   const revealRef = useRef(0);
   const breathRef = useRef(0.22);
+  const threadAwakeningRef = useRef(0);
   const convergeProgressRef = useRef(0);
   const bloomRef = useRef(0);
   const collapseRef = useRef(0);
   const pinpointFadeRef = useRef(0);
+  const galaxyOpacityMulRef = useRef(1);
+  const orbOpacityMulRef = useRef(1);
+  const orbSizeMulRef = useRef(1);
 
   const particlesRef = useRef<ConvergenceParticles | null>(null);
   const rippleRef = useRef<TouchRipple | null>(null);
@@ -79,7 +79,7 @@ export function CosmicPrelude({
     setWebglFallback(true);
   }, []);
 
-  // Main coordinated RAF & GSAP lifecycle (paused when hidden, fully disposed on completion)
+  // Coordinated RAF + GSAP lifecycle (paused when hidden, disposed completely on completion)
   useEffect(() => {
     const canvas = overlayCanvasRef.current;
     const ctx = canvas?.getContext("2d");
@@ -113,10 +113,14 @@ export function CosmicPrelude({
       {
         reveal: revealRef,
         breath: breathRef,
+        threadAwakening: threadAwakeningRef,
         convergeProgress: convergeProgressRef,
         bloom: bloomRef,
         collapse: collapseRef,
         pinpointFade: pinpointFadeRef,
+        galaxyOpacityMul: galaxyOpacityMulRef,
+        orbOpacityMul: orbOpacityMulRef,
+        orbSizeMul: orbSizeMulRef,
       },
       reducedMotion
     );
@@ -131,7 +135,7 @@ export function CosmicPrelude({
         return;
       }
 
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      const dt = Math.min(0.12, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
 
       if (canvas && ctx) {
@@ -142,13 +146,18 @@ export function CosmicPrelude({
         particles.stepAndRender(ctx, dt, {
           reveal: revealRef.current,
           breath: breathRef.current,
+          threadAwakening: threadAwakeningRef.current,
           convergeProgress: convergeProgressRef.current,
           bloomIntensity: bloomRef.current,
           collapseProgress: collapseRef.current,
           pinpointFade: pinpointFadeRef.current,
         });
 
-        ripple.stepAndRender(ctx, dt, collapseRef.current);
+        const touchFade = Math.max(
+          collapseRef.current,
+          Math.min(1, Math.max(0, (convergeProgressRef.current - 0.55) / 0.45))
+        );
+        ripple.stepAndRender(ctx, dt, touchFade);
       }
 
       rafId = window.requestAnimationFrame(frame);
@@ -195,25 +204,30 @@ export function CosmicPrelude({
       const viewW = Math.max(1, window.innerWidth);
       const viewH = Math.max(1, window.innerHeight);
 
-      // 1. Touch-origin optical disturbance & immediate celestial core response
+      // 1. Exact touch-origin disturbance + flowing light ribbon -> subtle Orb pulse & Galaxy warp
       rippleRef.current?.trigger(clientX, clientY, viewW, viewH, reducedMotion);
-      orbRef.current?.triggerPulse();
-      galaxyRef.current?.triggerWarp(clientX / viewW, clientY / viewH);
+      orbRef.current?.triggerPulse(0.45);
+      galaxyRef.current?.triggerWarp(0.38);
 
-      // 2. GSAP convergence -> bloom -> collapse to centered pinpoint -> complete
+      // 2. Filament awakening -> opposing curved spiral convergence -> stellar bloom -> collapse
       timelineRef.current?.playConvergence(
         {
           reveal: revealRef,
           breath: breathRef,
+          threadAwakening: threadAwakeningRef,
           convergeProgress: convergeProgressRef,
           bloom: bloomRef,
           collapse: collapseRef,
           pinpointFade: pinpointFadeRef,
+          galaxyOpacityMul: galaxyOpacityMulRef,
+          orbOpacityMul: orbOpacityMulRef,
+          orbSizeMul: orbSizeMulRef,
         },
         reducedMotion,
         {
           onBloomPeak: () => {
-            orbRef.current?.triggerPulse();
+            orbRef.current?.triggerPulse(0.65);
+            galaxyRef.current?.triggerWarp(0.35);
             particlesRef.current?.triggerConvergenceBloom();
           },
           onComplete: () => {
@@ -236,7 +250,6 @@ export function CosmicPrelude({
       const clientX = Math.round(event.clientX);
       const clientY = Math.round(event.clientY);
 
-      // Unlock shared audio synchronously inside the genuine trusted user gesture
       onTrustedUnlock?.({
         triggerSource: "cosmic-prelude",
         eventType: event.type,
@@ -313,77 +326,73 @@ export function CosmicPrelude({
       aria-label="Cosmic prelude"
       className="fixed inset-0 z-40 h-story w-full select-none overflow-hidden bg-[#050505] touch-manipulation"
     >
-      {/* Layer 1 — Restrained WebGL2 deep-space starfield */}
+      {/* Layer 1 — Original Galaxy deep-space WebGL2 backdrop */}
       {!webglFallback && (
         <div className="pointer-events-none absolute inset-0 z-0">
           <Galaxy
-            ref={galaxyRef}
             focal={[0.5, 0.5]}
-            starSpeed={0.25}
-            density={0.75}
+            starSpeed={0.12}
+            density={0.92}
             hueShift={0}
-            speed={0.35}
-            glowIntensity={0.18}
-            saturation={0.25}
+            speed={0.22}
+            glowIntensity={0.14}
+            saturation={0.28}
             mouseInteraction={false}
             twinkleIntensity={0.28}
-            rotationSpeed={0.025}
+            rotationSpeed={0.014}
             starColors={COSMIC_STAR_COLORS}
             layers={4}
-            starSize={0.8}
-            flareIntensity={0.55}
+            starSize={0.58}
+            flareIntensity={0.22}
             clickWarp={true}
             transparent={true}
             backgroundColor="#050505"
-            opacity={0.82}
+            opacity={0.78}
             disableAnimation={reducedMotion}
-            revealRef={revealRef}
-            collapseRef={collapseRef}
-            fadeOutRef={pinpointFadeRef}
+            controlRef={galaxyRef}
+            opacityMulRef={galaxyOpacityMulRef}
             onContextUnavailable={handleContextUnavailable}
           />
         </div>
       )}
 
-      {/* Layer 2 — Central breathing celestial Orb core (screen blend prevents darkening Galaxy underneath) */}
+      {/* Layer 2 — Original Orb restrained central gravitational core */}
       {!webglFallback && (
         <div className="pointer-events-none absolute inset-0 z-10 mix-blend-screen">
           <Orb
-            ref={orbRef}
             colors={COSMIC_STAR_COLORS}
             backgroundColor="#050505"
-            size={0.48}
-            glow={1.25}
-            bleed={0.25}
-            wobble={0.12}
-            highlight={0.65}
-            trail={0.18}
-            speed={0.3}
+            size={0.055}
+            glow={2.6}
+            bleed={5.5}
+            wobble={0.95}
+            highlight={0.1}
+            trail={0}
+            speed={0.22}
             hoverIntensity={0}
             rotateOnHover={false}
             followCursor={false}
-            clickPulse={true}
-            intro={true}
-            opacity={0.74}
+            clickPulse={false}
+            intro={false}
+            opacity={0.14}
             paused={reducedMotion}
-            revealRef={revealRef}
+            controlRef={orbRef}
+            opacityMulRef={orbOpacityMulRef}
+            sizeMulRef={orbSizeMulRef}
             breathRef={breathRef}
-            bloomRef={bloomRef}
-            collapseRef={collapseRef}
-            pinpointRef={pinpointFadeRef}
             onContextUnavailable={handleContextUnavailable}
           />
         </div>
       )}
 
-      {/* Layer 3 — Two orbiting stars, trails, ambient gravitational rings, touch ripple & collapse */}
+      {/* Layer 3 — Protagonist stars, ghostly gravitational filament, touch energy ribbon & convergence */}
       <canvas
         ref={overlayCanvasRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-20 block h-full w-full"
       />
 
-      {/* Fullscreen invisible interactive activation surface (no visible CTA or buttons) */}
+      {/* Invisible fullscreen interaction surface (zero visible buttons, text, or hints) */}
       <button
         type="button"
         data-cosmic-prelude="true"
