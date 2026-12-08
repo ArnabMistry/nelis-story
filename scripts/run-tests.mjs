@@ -11,7 +11,13 @@ const FILES = [
   "src/lib/audio/useSoundPreference.ts",
   "src/lib/audio/typingAudioEngine.ts",
   "src/lib/interaction/useAutomaticMockTouches.ts",
+  "src/lib/cosmic/preludeInput.ts",
+  "src/lib/cosmic/TouchRipple.ts",
+  "src/lib/cosmic/ConvergenceParticles.ts",
+  "src/lib/cosmic/CosmicTimeline.ts",
+  "src/config/animation.ts",
   "tests/typingAudioEngine.test.ts",
+  "tests/cosmicPrelude.test.ts",
 ];
 
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
@@ -47,8 +53,11 @@ try {
     process.exit(1);
   }
 
-  const compiledTest = path.join(OUT_DIR, "tests/typingAudioEngine.test.js");
-  const res = spawnSync(process.execPath, ["--test", compiledTest], {
+  const compiledTests = [
+    path.join(OUT_DIR, "tests/typingAudioEngine.test.js"),
+    path.join(OUT_DIR, "tests/cosmicPrelude.test.js"),
+  ];
+  const res = spawnSync(process.execPath, ["--test", ...compiledTests], {
     stdio: "inherit",
     env: {
       ...process.env,

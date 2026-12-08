@@ -1,0 +1,298 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  TypingAudioEngine,
+  type AudioDiagnosticEntry,
+} from "../src/lib/audio/typingAudioEngine";
+import { ConvergenceParticles } from "../src/lib/cosmic/ConvergenceParticles";
+import { CosmicTimeline } from "../src/lib/cosmic/CosmicTimeline";
+import {
+  isValidPreludeKeyboardActivation,
+  isValidPreludePointerActivation,
+} from "../src/lib/cosmic/preludeInput";
+import { TouchRipple } from "../src/lib/cosmic/TouchRipple";
+import { MOCK_TOUCH_POINTER_IDS } from "../src/lib/interaction/useAutomaticMockTouches";
+
+function createCanvasCtxRecorder() {
+  const arcs: Array<{ x: number; y: number; r: number }> = [];
+  const ctx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    fill() {},
+    stroke() {},
+    clearRect() {},
+    arc(x: number, y: number, r: number) {
+      arcs.push({ x, y, r });
+    },
+    createRadialGradient() {
+      return {
+        addColorStop() {},
+      };
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  return { ctx, arcs };
+}
+
+test("prelude activation strictly allows primary trusted gestures and rejects mock touches & secondary inputs", () => {
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: true,
+      isPrimary: true,
+      pointerType: "touch",
+      button: 0,
+      pointerId: 1,
+    }),
+    true
+  );
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: true,
+      isPrimary: true,
+      pointerType: "mouse",
+      button: 0,
+      pointerId: 1,
+    }),
+    true
+  );
+
+  // Reject automatic diagnostic mock touches & untrusted synthetic events
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: false,
+      isPrimary: true,
+      pointerType: "touch",
+      pointerId: MOCK_TOUCH_POINTER_IDS.first,
+    }),
+    false
+  );
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: true,
+      isPrimary: true,
+      pointerType: "touch",
+      pointerId: MOCK_TOUCH_POINTER_IDS.second,
+    }),
+    false
+  );
+
+  // Reject right-clicks and secondary multi-touch pointers
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: true,
+      isPrimary: true,
+      pointerType: "mouse",
+      button: 2,
+      pointerId: 1,
+    }),
+    false
+  );
+  assert.equal(
+    isValidPreludePointerActivation({
+      isTrusted: true,
+      isPrimary: false,
+      pointerType: "touch",
+      pointerId: 2,
+    }),
+    false
+  );
+
+  // Keyboard accessibility
+  assert.equal(isValidPreludeKeyboardActivation({ isTrusted: true, key: "Enter" }), true);
+  assert.equal(isValidPreludeKeyboardActivation({ isTrusted: true, key: " " }), true);
+  assert.equal(isValidPreludeKeyboardActivation({ isTrusted: true, key: "Escape" }), false);
+  assert.equal(isValidPreludeKeyboardActivation({ isTrusted: false, key: "Enter" }), false);
+});
+
+test("cosmic-prelude trusted gesture unlocks shared audio engine synchronously with cosmic-prelude metadata", async () => {
+  const diag: AudioDiagnosticEntry[] = [];
+  let resumeCount = 0;
+
+  const mockCtx = {
+    state: "suspended" as "suspended" | "running",
+    currentTime: 0,
+    sampleRate: 44100,
+    destination: {},
+    addEventListener() {},
+    removeEventListener() {},
+    async resume() {
+      resumeCount++;
+      mockCtx.state = "running";
+    },
+    async close() {},
+    createGain() {
+      return {
+        gain: {
+          value: 1,
+          setValueAtTime(v: number) {
+            this.value = v;
+          },
+          linearRampToValueAtTime(v: number) {
+            this.value = v;
+          },
+          exponentialRampToValueAtTime(v: number) {
+            this.value = v;
+          },
+          setTargetAtTime(v: number) {
+            this.value = v;
+          },
+          cancelScheduledValues() {},
+        },
+        connect() {},
+        disconnect() {},
+      };
+    },
+    createBuffer(_c: number, length: number, sampleRate: number) {
+      return {
+        sampleRate,
+        length,
+        duration: length / sampleRate,
+        getChannelData: () => new Float32Array(length),
+      };
+    },
+    createBufferSource() {
+      return {
+        buffer: null,
+        loop: false,
+        playbackRate: { value: 1 },
+        onended: null,
+        connect() {},
+        disconnect() {},
+        start() {},
+        stop() {},
+      };
+    },
+    async decodeAudioData() {
+      return {
+        sampleRate: 44100,
+        length: 8820,
+        duration: 0.2,
+        getChannelData: () => new Float32Array(8820),
+      };
+    },
+  };
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => mockCtx,
+    fetchImpl: async () => ({
+      ok: true,
+      async arrayBuffer() {
+        return new ArrayBuffer(256);
+      },
+    }),
+  });
+
+  const ok = await engine.unlockSyncFromGesture({
+    triggerSource: "cosmic-prelude",
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: true,
+    clientX: 112,
+    clientY: 640,
+    targetElement: "button[data-cosmic-prelude]",
+  });
+
+  assert.equal(ok, true);
+  assert.equal(resumeCount, 1);
+  assert.equal(engine.isAudioUnlocked(), true);
+  assert.ok(
+    diag.some(
+      (d) =>
+        d.triggerSource === "cosmic-prelude" &&
+        d.isTrusted &&
+        d.outcome === "accepted"
+    )
+  );
+
+  engine.dispose();
+});
+
+test("TouchRipple renders centered on exact touch coordinates rather than viewport center", () => {
+  const ripple = new TouchRipple();
+  const { ctx, arcs } = createCanvasCtxRecorder();
+
+  ripple.trigger(74, 592, 390, 844, false);
+  const alive = ripple.stepAndRender(ctx, 0.08, 0);
+
+  assert.equal(alive, true);
+  assert.ok(arcs.length > 0);
+  // First arcs (flash + champagne ring) must be anchored exactly at (74, 592)
+  assert.equal(arcs[0].x, 74);
+  assert.equal(arcs[0].y, 592);
+});
+
+test("ConvergenceParticles stays non-convergent during idle and completes fallback collapse cleanly", () => {
+  const particles = new ConvergenceParticles(390, 844, false);
+  particles.setFallbackBackdrop(true);
+  const { ctx, arcs } = createCanvasCtxRecorder();
+
+  // Step 12 seconds of idle motion -> stars orbit independently, never converge automatically
+  for (let i = 0; i < 60; i++) {
+    particles.stepAndRender(ctx, 0.2, {
+      reveal: 1,
+      breath: 0.5,
+      convergeProgress: 0,
+      bloomIntensity: 0,
+      collapseProgress: 0,
+      pinpointFade: 0,
+    });
+  }
+  assert.ok(arcs.length > 0);
+
+  // Trigger bloom + collapse into centered pinpoint (195, 422)
+  particles.triggerConvergenceBloom();
+  particles.stepAndRender(ctx, 0.1, {
+    reveal: 1,
+    breath: 1,
+    convergeProgress: 1,
+    bloomIntensity: 0.85,
+    collapseProgress: 0.9,
+    pinpointFade: 0.1,
+  });
+
+  const lastArc = arcs[arcs.length - 1];
+  assert.equal(lastArc.x, 195);
+  assert.equal(lastArc.y, 422);
+});
+
+test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergence invokes onComplete", async () => {
+  const timeline = new CosmicTimeline();
+  const refs = {
+    reveal: { current: 0 },
+    breath: { current: 0.2 },
+    convergeProgress: { current: 0 },
+    bloom: { current: 0 },
+    collapse: { current: 0 },
+    pinpointFade: { current: 0 },
+  };
+
+  timeline.startAmbient(refs, false);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(refs.convergeProgress.current, 0);
+
+  let bloomFired = false;
+  await new Promise<void>((resolve) => {
+    timeline.playConvergence(refs, true, {
+      onBloomPeak: () => {
+        bloomFired = true;
+      },
+      onComplete: () => resolve(),
+    });
+  });
+
+  assert.equal(bloomFired, true);
+  assert.equal(refs.convergeProgress.current, 1);
+  assert.equal(refs.collapse.current, 1);
+  assert.equal(refs.pinpointFade.current, 1);
+
+  timeline.stop();
+});
