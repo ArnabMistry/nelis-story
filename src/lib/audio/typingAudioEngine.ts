@@ -2,6 +2,7 @@ import { readStoredSoundEnabled } from "./useSoundPreference";
 
 export type TriggerSource =
   | "page-load"
+  | "cosmic-prelude"
   | "pointer"
   | "touch"
   | "keyboard"

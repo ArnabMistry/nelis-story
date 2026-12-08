@@ -5,6 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BouquetMessageOverlay } from "@/components/bouquet/BouquetMessageOverlay";
 import type { AwakeningPointerInput } from "@/components/flower/StargazerScene";
 import { AnniversaryLetterScene } from "@/components/letter/AnniversaryLetterScene";
+import {
+  CosmicPrelude,
+  type PreludeGestureUnlockMeta,
+} from "@/components/storytelling/CosmicPrelude";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { OPENING_INVITATION_LINE, OPENING_SCRIPT } from "@/config/story";
 import {
@@ -60,7 +64,7 @@ const SCENE_BEATS: Record<
 
 export function StoryExperience() {
   const reducedMotion = usePrefersReducedMotion();
-  const [state, setState] = useState<OpeningState>("opening");
+  const [state, setState] = useState<OpeningState>("cosmic-prelude");
   const [beatPhase, setBeatPhase] = useState<BeatPhase>("dark");
   const [revealedCount, setRevealedCount] = useState(0);
   const [runKey, setRunKey] = useState(0);
@@ -133,7 +137,11 @@ export function StoryExperience() {
       if (!event.isTrusted && !mockTouchStep) return;
 
       const target = event.target as Element | null;
-      if (target && target.closest("[data-sound-toggle]")) {
+      if (
+        target &&
+        (target.closest("[data-sound-toggle]") ||
+          (event.isTrusted && target.closest("[data-cosmic-prelude]")))
+      ) {
         return;
       }
 
@@ -743,6 +751,30 @@ export function StoryExperience() {
     setState("anniversary-letter");
   }, []);
 
+  const handlePreludeTrustedUnlock = useCallback(
+    (meta: PreludeGestureUnlockMeta) => {
+      const engine = typingAudioRef.current;
+      if (!engine || !engine.isEnabled()) return;
+      void engine.unlockSyncFromGesture({
+        triggerSource: meta.triggerSource,
+        eventType: meta.eventType,
+        pointerType: meta.pointerType,
+        isTrusted: meta.isTrusted,
+        clientX: meta.clientX,
+        clientY: meta.clientY,
+        targetElement: meta.targetElement,
+        internalHandlerReceived: true,
+      });
+    },
+    []
+  );
+
+  const handleCosmicPreludeComplete = useCallback(() => {
+    setState((current) =>
+      current === "cosmic-prelude" ? "opening" : current
+    );
+  }, []);
+
   const handleSkipOpening = useCallback(() => {
     const stillInTextSequence =
       state === "opening" ||
@@ -814,6 +846,7 @@ export function StoryExperience() {
     disabled: state === "opening",
   });
 
+  const isPreludePhase = state === "cosmic-prelude";
   const isTextPhase =
     state === "opening" ||
     state === "sentence-01" ||
@@ -828,8 +861,9 @@ export function StoryExperience() {
     beatPhase === "dissolving";
 
   const isLetterActive = state === "firework" || state === "anniversary-letter";
-  const shouldMountFlower = !isTextPhase;
-  const shouldMountInteractiveFlowerUI = !isTextPhase && !isLetterActive;
+  const shouldMountFlower = !isPreludePhase && !isTextPhase;
+  const shouldMountInteractiveFlowerUI =
+    !isPreludePhase && !isTextPhase && !isLetterActive;
   const isDissolvingToLetter = state === "heart-journey";
 
   const canInteractWithFlower =
@@ -867,6 +901,15 @@ export function StoryExperience() {
       className="relative min-h-story w-full overflow-x-hidden bg-[#08080C]"
       aria-label="Strangers Until October"
     >
+      {/* Scene 0 — The First Convergence interactive cosmic prelude */}
+      {isPreludePhase && (
+        <CosmicPrelude
+          reducedMotion={reducedMotion}
+          onTrustedUnlock={handlePreludeTrustedUnlock}
+          onComplete={handleCosmicPreludeComplete}
+        />
+      )}
+
       {/* Scene 1 — Opening typewriter statements & crimson name retention */}
       {isTextPhase && (
         <section
