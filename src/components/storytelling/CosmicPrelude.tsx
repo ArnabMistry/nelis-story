@@ -54,6 +54,12 @@ export function CosmicPrelude({
   const breathRef = useRef(0.22);
   const threadAwakeningRef = useRef(0);
   const convergeProgressRef = useRef(0);
+  const ackProgressRef = useRef(0);
+  const starAProgressRef = useRef(0);
+  const starBProgressRef = useRef(0);
+  const weaveProgressRef = useRef(0);
+  const recognitionPulseRef = useRef(0);
+  const mergeProgressRef = useRef(0);
   const bloomRef = useRef(0);
   const collapseRef = useRef(0);
   const pinpointFadeRef = useRef(0);
@@ -115,6 +121,12 @@ export function CosmicPrelude({
         breath: breathRef,
         threadAwakening: threadAwakeningRef,
         convergeProgress: convergeProgressRef,
+        ackProgress: ackProgressRef,
+        starAProgress: starAProgressRef,
+        starBProgress: starBProgressRef,
+        weaveProgress: weaveProgressRef,
+        recognitionPulse: recognitionPulseRef,
+        mergeProgress: mergeProgressRef,
         bloom: bloomRef,
         collapse: collapseRef,
         pinpointFade: pinpointFadeRef,
@@ -148,6 +160,12 @@ export function CosmicPrelude({
           breath: breathRef.current,
           threadAwakening: threadAwakeningRef.current,
           convergeProgress: convergeProgressRef.current,
+          ackProgress: ackProgressRef.current,
+          starAProgress: starAProgressRef.current,
+          starBProgress: starBProgressRef.current,
+          weaveProgress: weaveProgressRef.current,
+          recognitionPulse: recognitionPulseRef.current,
+          mergeProgress: mergeProgressRef.current,
           bloomIntensity: bloomRef.current,
           collapseProgress: collapseRef.current,
           pinpointFade: pinpointFadeRef.current,
@@ -155,7 +173,7 @@ export function CosmicPrelude({
 
         const touchFade = Math.max(
           collapseRef.current,
-          Math.min(1, Math.max(0, (convergeProgressRef.current - 0.55) / 0.45))
+          Math.min(1, Math.max(0, (starAProgressRef.current - 0.18) / 0.25))
         );
         ripple.stepAndRender(ctx, dt, touchFade);
       }
@@ -204,18 +222,22 @@ export function CosmicPrelude({
       const viewW = Math.max(1, window.innerWidth);
       const viewH = Math.max(1, window.innerHeight);
 
-      // 1. Exact touch-origin disturbance + flowing light ribbon -> subtle Orb pulse & Galaxy warp
+      // 1. Act I exact touch-origin disturbance + universe reaction
       rippleRef.current?.trigger(clientX, clientY, viewW, viewH, reducedMotion);
-      orbRef.current?.triggerPulse(0.45);
-      galaxyRef.current?.triggerWarp(0.38);
 
-      // 2. Filament awakening -> opposing curved spiral convergence -> stellar bloom -> collapse
+      // 2. Coordinated Seven-Act GSAP Ritual (~16.2s full motion)
       timelineRef.current?.playConvergence(
         {
           reveal: revealRef,
           breath: breathRef,
           threadAwakening: threadAwakeningRef,
           convergeProgress: convergeProgressRef,
+          ackProgress: ackProgressRef,
+          starAProgress: starAProgressRef,
+          starBProgress: starBProgressRef,
+          weaveProgress: weaveProgressRef,
+          recognitionPulse: recognitionPulseRef,
+          mergeProgress: mergeProgressRef,
           bloom: bloomRef,
           collapse: collapseRef,
           pinpointFade: pinpointFadeRef,
@@ -225,9 +247,16 @@ export function CosmicPrelude({
         },
         reducedMotion,
         {
+          onAckWave: () => {
+            orbRef.current?.triggerPulse(0.4);
+            galaxyRef.current?.triggerWarp(0.26);
+          },
+          onWeaveStart: () => {
+            galaxyRef.current?.triggerWarp(0.18);
+          },
           onBloomPeak: () => {
-            orbRef.current?.triggerPulse(0.65);
-            galaxyRef.current?.triggerWarp(0.35);
+            orbRef.current?.triggerPulse(0.75);
+            galaxyRef.current?.triggerWarp(0.36);
             particlesRef.current?.triggerConvergenceBloom();
           },
           onComplete: () => {
@@ -362,7 +391,7 @@ export function CosmicPrelude({
           <Orb
             colors={COSMIC_STAR_COLORS}
             backgroundColor="#050505"
-            size={0.055}
+            size={0.045}
             glow={2.6}
             bleed={5.5}
             wobble={0.95}
@@ -374,7 +403,7 @@ export function CosmicPrelude({
             followCursor={false}
             clickPulse={false}
             intro={false}
-            opacity={0.14}
+            opacity={0.12}
             paused={reducedMotion}
             controlRef={orbRef}
             opacityMulRef={orbOpacityMulRef}

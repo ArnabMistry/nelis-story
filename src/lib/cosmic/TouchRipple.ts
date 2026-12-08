@@ -1,10 +1,13 @@
-const MAX_RIPPLE_MOTES = 14;
-const STREAM_HISTORY = 22;
+const MAX_RIPPLE_MOTES = 16;
+const STREAM_HISTORY = 24;
 
 /**
  * Coordinates the exact touch-origin (`clientX`, `clientY`) optical light disturbance
- * and a flowing energy ribbon curving softly from the touch point into the central
- * gravitational core (inspired by GlowCursor's optical falloff & SplashCursor's fluidity).
+ * for Act I (The Acknowledgement):
+ * 1. Immediate pinpoint warm-white bloom at touch coordinates.
+ * 2. Low-intensity gravitational light whisper travelling outward across the starfield.
+ * 3. Curved single-path flowing energy ribbon into the central Orb core.
+ * 4. Delicate swirling stardust motes around the touch origin.
  */
 export class TouchRipple {
   private active = false;
@@ -15,8 +18,8 @@ export class TouchRipple {
   private ctrlX = 0;
   private ctrlY = 0;
   private elapsed = 0;
-  private duration = 1.5;
-  private maxRadius = 110;
+  private duration = 1.45;
+  private waveMaxRadius = 380;
   private reducedMotion = false;
 
   // Flowing energy head & tapered trail from touch point -> central core
@@ -52,13 +55,14 @@ export class TouchRipple {
     this.targetX = viewportWidth * 0.5;
     this.targetY = viewportHeight * 0.5;
 
-    // Gentle orthogonal curve arc from fingertip toward center core
+    // Gentle orthogonal curve arc from fingertip toward central gravitational core
     const dx = this.targetX - clientX;
     const dy = this.targetY - clientY;
     const dist = Math.hypot(dx, dy);
     const nx = dist > 1 ? -dy / dist : 0;
     const ny = dist > 1 ? dx / dist : 1;
-    const arcOffset = Math.min(90, Math.max(28, dist * 0.28)) * (clientX < this.targetX ? 1 : -1);
+    const arcOffset =
+      Math.min(96, Math.max(30, dist * 0.28)) * (clientX < this.targetX ? 1 : -1);
     this.ctrlX = (clientX + this.targetX) * 0.5 + nx * arcOffset;
     this.ctrlY = (clientY + this.targetY) * 0.5 + ny * arcOffset;
 
@@ -70,20 +74,20 @@ export class TouchRipple {
 
     this.elapsed = 0;
     this.reducedMotion = reducedMotion;
-    this.duration = reducedMotion ? 0.55 : 0.98;
-    this.maxRadius = Math.min(Math.min(viewportWidth, viewportHeight) * 0.24, 125);
+    this.duration = reducedMotion ? 0.65 : 1.48;
+    this.waveMaxRadius = Math.max(viewportWidth, viewportHeight) * 0.72;
 
-    this.moteCount = reducedMotion ? 5 : MAX_RIPPLE_MOTES;
+    this.moteCount = reducedMotion ? 6 : MAX_RIPPLE_MOTES;
     for (let i = 0; i < this.moteCount; i++) {
-      const baseAngle = (i / this.moteCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.6;
-      const speed = (reducedMotion ? 20 : 38) + Math.random() * 68;
+      const baseAngle = (i / this.moteCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55;
+      const speed = (reducedMotion ? 18 : 34) + Math.random() * 64;
       this.moteX[i] = clientX;
       this.moteY[i] = clientY;
-      this.moteVx[i] = Math.cos(baseAngle) * speed + dx * 0.12;
-      this.moteVy[i] = Math.sin(baseAngle) * speed + dy * 0.12;
+      this.moteVx[i] = Math.cos(baseAngle) * speed + dx * 0.1;
+      this.moteVy[i] = Math.sin(baseAngle) * speed + dy * 0.1;
       this.moteAge[i] = 0;
-      this.moteLife[i] = 0.55 + Math.random() * 0.55;
-      this.moteSize[i] = 0.5 + Math.random() * 0.7;
+      this.moteLife[i] = (reducedMotion ? 0.45 : 0.68) + Math.random() * 0.55;
+      this.moteSize[i] = 0.5 + Math.random() * 0.65;
     }
   }
 
@@ -98,14 +102,14 @@ export class TouchRipple {
     const progress = Math.min(1, this.elapsed / this.duration);
     const fadeMul = Math.max(0, 1 - collapseFade);
 
-    // 1. Warm optical bloom right at the exact touch coordinates
-    const flashAlpha = Math.exp(-progress * 4.4) * 0.92 * fadeMul;
+    // 1. Warm optical bloom right at exact touch coordinates (preserves anchor for telemetry)
+    const flashAlpha = Math.exp(-progress * 3.8) * 0.94 * fadeMul;
     if (flashAlpha > 0.005) {
-      const flashR = 26 + progress * 34;
+      const flashR = 24 + progress * 38;
       const grad = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, flashR);
       grad.addColorStop(0, `rgba(255, 250, 244, ${flashAlpha})`);
-      grad.addColorStop(0.24, `rgba(245, 237, 228, ${flashAlpha * 0.65})`);
-      grad.addColorStop(0.55, `rgba(232, 211, 180, ${flashAlpha * 0.24})`);
+      grad.addColorStop(0.22, `rgba(245, 237, 228, ${flashAlpha * 0.68})`);
+      grad.addColorStop(0.55, `rgba(232, 211, 180, ${flashAlpha * 0.25})`);
       grad.addColorStop(0.84, `rgba(178, 31, 59, ${flashAlpha * 0.08})`);
       grad.addColorStop(1, "rgba(178, 31, 59, 0)");
       ctx.fillStyle = grad;
@@ -114,19 +118,57 @@ export class TouchRipple {
       ctx.fill();
     }
 
-    // 2. Flowing energy stream travelling smoothly from touch point -> central gravitational core
-    const streamT = Math.min(1, progress / 0.72);
+    // 2. Wide, ultra-soft atmospheric gravitational whisper travelling outward through starfield
+    if (!this.reducedMotion) {
+      const easeWave = 1 - Math.pow(1 - progress, 2.4);
+      const waveR = 26 + easeWave * this.waveMaxRadius;
+      const bandWidth = Math.max(46, waveR * 0.34);
+      const waveAlpha =
+        Math.sin(Math.min(1, progress / 0.92) * Math.PI) *
+        (1 - progress * 0.65) *
+        0.085 *
+        fadeMul;
+      if (waveAlpha > 0.003) {
+        const innerR = Math.max(0, waveR - bandWidth);
+        const outerR = waveR + bandWidth * 0.7;
+        const wGrad = ctx.createRadialGradient(
+          this.x,
+          this.y,
+          innerR,
+          this.x,
+          this.y,
+          outerR
+        );
+        wGrad.addColorStop(0, "rgba(232, 211, 180, 0)");
+        wGrad.addColorStop(0.52, `rgba(232, 211, 180, ${waveAlpha})`);
+        wGrad.addColorStop(0.78, `rgba(216, 138, 155, ${waveAlpha * 0.4})`);
+        wGrad.addColorStop(1, "rgba(178, 31, 59, 0)");
+        ctx.fillStyle = wGrad;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, outerR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Flowing energy stream travelling smoothly from touch point -> central gravitational core
+    const streamT = Math.min(1, progress / 0.76);
     if (streamT < 1 && Math.hypot(this.targetX - this.x, this.targetY - this.y) > 22) {
       const easedStream =
         streamT < 0.5
           ? 4 * streamT * streamT * streamT
           : 1 - Math.pow(-2 * streamT + 2, 3) / 2;
       const m = 1 - easedStream;
-      this.headX = m * m * this.x + 2 * m * easedStream * this.ctrlX + easedStream * easedStream * this.targetX;
-      this.headY = m * m * this.y + 2 * m * easedStream * this.ctrlY + easedStream * easedStream * this.targetY;
+      this.headX =
+        m * m * this.x +
+        2 * m * easedStream * this.ctrlX +
+        easedStream * easedStream * this.targetX;
+      this.headY =
+        m * m * this.y +
+        2 * m * easedStream * this.ctrlY +
+        easedStream * easedStream * this.targetY;
 
       this.sampleAccum += dt;
-      if (this.sampleAccum >= 0.012) {
+      if (this.sampleAccum >= 0.014) {
         this.sampleAccum = 0;
         this.trailX[this.trailHead] = this.headX;
         this.trailY[this.trailHead] = this.headY;
@@ -135,11 +177,11 @@ export class TouchRipple {
         if (this.trailCount < STREAM_HISTORY) this.trailCount++;
       }
 
-      const headGlowAlpha = Math.sin(streamT * Math.PI) * 0.72 * fadeMul;
+      const headGlowAlpha = Math.sin(streamT * Math.PI) * 0.74 * fadeMul;
       if (headGlowAlpha > 0.01) {
         const g = ctx.createRadialGradient(this.headX, this.headY, 0, this.headX, this.headY, 5.5);
         g.addColorStop(0, `rgba(255, 250, 244, ${headGlowAlpha})`);
-        g.addColorStop(0.42, `rgba(232, 211, 180, ${headGlowAlpha * 0.42})`);
+        g.addColorStop(0.45, `rgba(232, 211, 180, ${headGlowAlpha * 0.42})`);
         g.addColorStop(1, "rgba(232, 211, 180, 0)");
         ctx.fillStyle = g;
         ctx.beginPath();
@@ -148,8 +190,8 @@ export class TouchRipple {
       }
     }
 
-    // Fade and render ONE continuous single-path energy ribbon (zero beaded dot overlaps)
-    const decay = dt * 1.9;
+    // Continuous single-path ribbon stroke (zero overlapping cap beads)
+    const decay = dt * 1.45;
     for (let i = 0; i < STREAM_HISTORY; i++) {
       if (this.trailAlpha[i] > 0) this.trailAlpha[i] = Math.max(0, this.trailAlpha[i] - decay);
     }
@@ -158,7 +200,7 @@ export class TouchRipple {
       const tailI = oldest;
       const headI = (oldest + this.trailCount - 1) % STREAM_HISTORY;
       const tailAlpha = this.trailAlpha[tailI] * fadeMul * 0.04;
-      const headAlpha = this.trailAlpha[headI] * fadeMul * 0.52;
+      const headAlpha = this.trailAlpha[headI] * fadeMul * 0.54;
       const grad = ctx.createLinearGradient(
         this.trailX[tailI],
         this.trailY[tailI],
@@ -196,10 +238,10 @@ export class TouchRipple {
 
       anyAlive = true;
       const t = this.moteAge[i] / life;
-      const swirlX = -this.moteVy[i] * 0.45 * dt;
-      const swirlY = this.moteVx[i] * 0.45 * dt;
-      this.moteVx[i] = (this.moteVx[i] + swirlX) * Math.exp(-2.0 * dt);
-      this.moteVy[i] = (this.moteVy[i] + swirlY) * Math.exp(-2.0 * dt);
+      const swirlX = -this.moteVy[i] * 0.42 * dt;
+      const swirlY = this.moteVx[i] * 0.42 * dt;
+      this.moteVx[i] = (this.moteVx[i] + swirlX) * Math.exp(-1.9 * dt);
+      this.moteVy[i] = (this.moteVy[i] + swirlY) * Math.exp(-1.9 * dt);
       this.moteX[i] += this.moteVx[i] * dt;
       this.moteY[i] += this.moteVy[i] * dt;
 
@@ -213,14 +255,14 @@ export class TouchRipple {
         0,
         this.moteX[i],
         this.moteY[i],
-        radius * 3.0
+        radius * 2.8
       );
       glow.addColorStop(0, `rgba(245, 237, 228, ${alpha})`);
-      glow.addColorStop(0.45, `rgba(232, 211, 180, ${alpha * 0.42})`);
+      glow.addColorStop(0.42, `rgba(232, 211, 180, ${alpha * 0.42})`);
       glow.addColorStop(1, "rgba(232, 211, 180, 0)");
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(this.moteX[i], this.moteY[i], radius * 3.0, 0, Math.PI * 2);
+      ctx.arc(this.moteX[i], this.moteY[i], radius * 2.8, 0, Math.PI * 2);
       ctx.fill();
     }
 
