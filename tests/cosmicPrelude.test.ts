@@ -19,11 +19,16 @@ function createCanvasCtxRecorder() {
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
     save() {},
     restore() {},
+    translate() {},
+    rotate() {},
     beginPath() {},
     moveTo() {},
     lineTo() {},
+    quadraticCurveTo() {},
     fill() {},
     stroke() {},
     clearRect() {},
@@ -31,6 +36,11 @@ function createCanvasCtxRecorder() {
       arcs.push({ x, y, r });
     },
     createRadialGradient() {
+      return {
+        addColorStop() {},
+      };
+    },
+    createLinearGradient() {
       return {
         addColorStop() {},
       };
@@ -235,11 +245,12 @@ test("ConvergenceParticles stays non-convergent during idle and completes fallba
   particles.setFallbackBackdrop(true);
   const { ctx, arcs } = createCanvasCtxRecorder();
 
-  // Step 12 seconds of idle motion -> stars orbit independently, never converge automatically
+  // Step 12 seconds of idle motion -> stars orbit independently on diagonal, never converge automatically
   for (let i = 0; i < 60; i++) {
     particles.stepAndRender(ctx, 0.2, {
       reveal: 1,
       breath: 0.5,
+      threadAwakening: 0,
       convergeProgress: 0,
       bloomIntensity: 0,
       collapseProgress: 0,
@@ -253,6 +264,7 @@ test("ConvergenceParticles stays non-convergent during idle and completes fallba
   particles.stepAndRender(ctx, 0.1, {
     reveal: 1,
     breath: 1,
+    threadAwakening: 1,
     convergeProgress: 1,
     bloomIntensity: 0.85,
     collapseProgress: 0.9,
@@ -269,10 +281,14 @@ test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergen
   const refs = {
     reveal: { current: 0 },
     breath: { current: 0.2 },
+    threadAwakening: { current: 0 },
     convergeProgress: { current: 0 },
     bloom: { current: 0 },
     collapse: { current: 0 },
     pinpointFade: { current: 0 },
+    galaxyOpacityMul: { current: 1 },
+    orbOpacityMul: { current: 1 },
+    orbSizeMul: { current: 1 },
   };
 
   timeline.startAmbient(refs, false);
