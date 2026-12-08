@@ -1,4 +1,15 @@
 export const ANIMATION_TIMING = {
+  /** Scene 0 — The First Convergence cosmic prelude timings. */
+  cosmicWakeMs: 2100,
+  cosmicOrbitEstablishMs: 3600,
+  cosmicBreathCycleMs: 3600,
+  cosmicRingIntervalMs: 4400,
+  cosmicConvergenceMs: 2300,
+  cosmicBloomMs: 1300,
+  cosmicCollapseMs: 1350,
+  cosmicPinpointHoldMs: 420,
+  cosmicFinalBlackFadeMs: 480,
+
   /** Initial uninterrupted midnight-black pause before text begins. */
   initialBlackoutMs: 900,
   /** Cinematic sentence fade-in duration. */

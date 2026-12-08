@@ -21,6 +21,7 @@ export type AwakeningStage =
   | "bouquet-complete";
 
 export type OpeningState =
+  | "cosmic-prelude"
   | "opening"
   | "sentence-01"
   | "sentence-02"
