@@ -240,18 +240,24 @@ test("TouchRipple renders centered on exact touch coordinates rather than viewpo
   assert.equal(arcs[0].y, 592);
 });
 
-test("ConvergenceParticles stays non-convergent during idle and completes fallback collapse cleanly", () => {
+test("ConvergenceParticles stays non-convergent during idle, steps all seven acts continuously, and collapses cleanly", () => {
   const particles = new ConvergenceParticles(390, 844, false);
   particles.setFallbackBackdrop(true);
   const { ctx, arcs } = createCanvasCtxRecorder();
 
-  // Step 12 seconds of idle motion -> stars orbit independently on diagonal, never converge automatically
-  for (let i = 0; i < 60; i++) {
+  // Step idle motion -> stars orbit independently on diagonal, never converge automatically
+  for (let i = 0; i < 40; i++) {
     particles.stepAndRender(ctx, 0.2, {
       reveal: 1,
       breath: 0.5,
       threadAwakening: 0,
       convergeProgress: 0,
+      ackProgress: 0,
+      starAProgress: 0,
+      starBProgress: 0,
+      weaveProgress: 0,
+      recognitionPulse: 0,
+      mergeProgress: 0,
       bloomIntensity: 0,
       collapseProgress: 0,
       pinpointFade: 0,
@@ -259,13 +265,52 @@ test("ConvergenceParticles stays non-convergent during idle and completes fallba
   }
   assert.ok(arcs.length > 0);
 
-  // Trigger bloom + collapse into centered pinpoint (195, 422)
+  // Step through Acts I -> V cleanly before merger
+  particles.stepAndRender(ctx, 0.1, {
+    reveal: 1,
+    breath: 0.7,
+    threadAwakening: 0.3,
+    convergeProgress: 0.25,
+    ackProgress: 1,
+    starAProgress: 1,
+    starBProgress: 0.5,
+    weaveProgress: 0,
+    recognitionPulse: 0,
+    mergeProgress: 0,
+    bloomIntensity: 0,
+    collapseProgress: 0,
+    pinpointFade: 0,
+  });
+
+  particles.stepAndRender(ctx, 0.1, {
+    reveal: 1,
+    breath: 0.85,
+    threadAwakening: 1,
+    convergeProgress: 0.85,
+    ackProgress: 1,
+    starAProgress: 1,
+    starBProgress: 1,
+    weaveProgress: 1,
+    recognitionPulse: 0.85,
+    mergeProgress: 0,
+    bloomIntensity: 0,
+    collapseProgress: 0,
+    pinpointFade: 0,
+  });
+
+  // Trigger Act VI bloom + Act VII collapse into centered pinpoint (195, 422)
   particles.triggerConvergenceBloom();
   particles.stepAndRender(ctx, 0.1, {
     reveal: 1,
     breath: 1,
     threadAwakening: 1,
     convergeProgress: 1,
+    ackProgress: 1,
+    starAProgress: 1,
+    starBProgress: 1,
+    weaveProgress: 1,
+    recognitionPulse: 1,
+    mergeProgress: 1,
     bloomIntensity: 0.85,
     collapseProgress: 0.9,
     pinpointFade: 0.1,
@@ -276,13 +321,19 @@ test("ConvergenceParticles stays non-convergent during idle and completes fallba
   assert.equal(lastArc.y, 422);
 });
 
-test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergence invokes onComplete", async () => {
+test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergence orchestrates all 7 acts to onComplete", async () => {
   const timeline = new CosmicTimeline();
   const refs = {
     reveal: { current: 0 },
     breath: { current: 0.2 },
     threadAwakening: { current: 0 },
     convergeProgress: { current: 0 },
+    ackProgress: { current: 0 },
+    starAProgress: { current: 0 },
+    starBProgress: { current: 0 },
+    weaveProgress: { current: 0 },
+    recognitionPulse: { current: 0 },
+    mergeProgress: { current: 0 },
     bloom: { current: 0 },
     collapse: { current: 0 },
     pinpointFade: { current: 0 },
@@ -294,10 +345,20 @@ test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergen
   timeline.startAmbient(refs, false);
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(refs.convergeProgress.current, 0);
+  assert.equal(refs.ackProgress.current, 0);
+  assert.equal(refs.starAProgress.current, 0);
 
+  let ackFired = false;
+  let recogFired = false;
   let bloomFired = false;
   await new Promise<void>((resolve) => {
     timeline.playConvergence(refs, true, {
+      onAckWave: () => {
+        ackFired = true;
+      },
+      onRecognitionPause: () => {
+        recogFired = true;
+      },
       onBloomPeak: () => {
         bloomFired = true;
       },
@@ -305,7 +366,15 @@ test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergen
     });
   });
 
+  assert.equal(ackFired, true);
+  assert.equal(recogFired, true);
   assert.equal(bloomFired, true);
+  assert.equal(refs.ackProgress.current, 1);
+  assert.equal(refs.starAProgress.current, 1);
+  assert.equal(refs.starBProgress.current, 1);
+  assert.equal(refs.weaveProgress.current, 1);
+  assert.equal(refs.recognitionPulse.current, 1);
+  assert.equal(refs.mergeProgress.current, 1);
   assert.equal(refs.convergeProgress.current, 1);
   assert.equal(refs.collapse.current, 1);
   assert.equal(refs.pinpointFade.current, 1);
