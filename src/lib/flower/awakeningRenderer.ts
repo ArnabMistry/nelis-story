@@ -11,6 +11,13 @@
  * WebGL context with zero additional WebGL contexts or competing animation loops.
  */
 
+import {
+  AwakeningStateController,
+  MAX_TRANSIENT_MOTES,
+  computeEnergyCurveControl,
+  evaluateQuadBezier,
+} from "./awakeningState";
+
 const QUAD_VS = `
 attribute vec2 aQuad;
 varying vec2 vNdc;
@@ -30,9 +37,6 @@ uniform vec2 uTouchPos;
 uniform float uTouchAlpha;
 uniform float uHoldProgress;
 uniform float uRippleTime;
-uniform vec2 uDemoPos;
-uniform float uDemoRingAlpha;
-uniform float uDemoFill;
 
 void main() {
   vec3 total = vec3(0.0);
@@ -40,60 +44,27 @@ void main() {
 
   vec2 p = vec2(vNdc.x * uAsp, vNdc.y);
 
-  // 1. Touch imprint: champagne/pink glow + soft expanding ripple + gathering field
+  // Touch imprint: warm ivory/champagne core, soft rose outer halo & radial light wave
   if (uTouchAlpha > 0.001) {
     vec2 tp = vec2(uTouchPos.x * uAsp, uTouchPos.y);
     float d = length(p - tp);
 
-    vec3 champagne = vec3(1.0, 0.89, 0.82);
-    vec3 rosePink = vec3(0.94, 0.56, 0.69);
+    vec3 champagne = vec3(1.0, 0.90, 0.83);
+    vec3 rosePink = vec3(0.91, 0.54, 0.66);
 
-    float coreGlow = exp(-d * d * (95.0 - 30.0 * uHoldProgress)) * (0.28 + 0.24 * uHoldProgress);
-    float outerHalo = exp(-d * d * 14.0) * (0.09 + 0.12 * uHoldProgress);
+    float coreGlow = exp(-d * d * (98.0 - 34.0 * uHoldProgress)) * (0.30 + 0.24 * uHoldProgress);
+    float outerHalo = exp(-d * d * 14.0) * (0.11 + 0.12 * uHoldProgress);
 
-    // Subtle SplashCursor-inspired fluid water-of-light ripples expanding outward
-    float wavePhase = d * 52.0 - uRippleTime * 5.0;
-    float rippleEnv = exp(-d * 13.0) * smoothstep(0.004, 0.035, d);
-    float rippleWave = pow(max(0.0, sin(wavePhase)), 4.0) * rippleEnv * (0.22 + 0.18 * uHoldProgress);
+    // Subtle SplashCursor-inspired fluid ripple expanding softly without forming a sharp ring outline
+    float wavePhase = d * 38.0 - uRippleTime * 4.2;
+    float rippleEnv = exp(-d * 18.0) * smoothstep(0.004, 0.04, d);
+    float rippleWave = pow(max(0.0, sin(wavePhase)), 2.0) * rippleEnv * (0.08 + 0.06 * uHoldProgress);
 
-    // Delicate tightening energy-field hairline
-    float fieldRadius = mix(0.072, 0.036, uHoldProgress);
-    float fieldRing = exp(-pow((d - fieldRadius) * 210.0, 2.0)) * (0.22 + 0.30 * uHoldProgress);
-
-    vec3 touchCol = mix(rosePink, champagne, clamp(coreGlow * 2.2 + fieldRing, 0.0, 1.0));
-    float touchIntensity = (coreGlow + outerHalo + rippleWave + fieldRing) * uTouchAlpha;
+    vec3 touchCol = mix(rosePink, champagne, clamp(coreGlow * 2.4, 0.0, 1.0));
+    float touchIntensity = (coreGlow + outerHalo + rippleWave) * uTouchAlpha;
 
     total += touchCol * touchIntensity;
     outAlpha += touchIntensity;
-  }
-
-  // 2. One-time invitation demonstration ring & gradual fill
-  if (uDemoRingAlpha > 0.001) {
-    vec2 dp = vec2(uDemoPos.x * uAsp, uDemoPos.y);
-    vec2 diff = p - dp;
-    float d = length(diff);
-
-    vec3 champagne = vec3(0.98, 0.80, 0.78);
-    vec3 softPink = vec3(0.92, 0.56, 0.70);
-
-    float ringR = 0.035;
-    float baseRing = exp(-pow((d - ringR) * 78.0, 2.0)) * 0.075;
-
-    // Clockwise angular fill from 12 o'clock (0..1)
-    float angle = atan(diff.x, diff.y); // -PI..PI, 0 at top
-    float normAngle = mod(angle + 6.2831853, 6.2831853) / 6.2831853;
-    float fillEdge = uDemoFill * 1.04 - 0.02;
-    float arcMask = 1.0 - smoothstep(fillEdge - 0.03, fillEdge + 0.03, normAngle);
-    float fillArc = exp(-pow((d - ringR) * 72.0, 2.0)) * arcMask * step(0.005, uDemoFill) * 0.21;
-
-    float centerPulse = exp(-d * d * 220.0) * (0.14 + 0.12 * uDemoFill);
-    float innerFillGlow = exp(-d * d * 32.0) * (0.05 + 0.07 * uDemoFill);
-
-    float demoIntensity = (baseRing + fillArc + centerPulse + innerFillGlow) * uDemoRingAlpha;
-    vec3 demoCol = mix(softPink, champagne, 0.35 + 0.35 * uDemoFill);
-
-    total += demoCol * demoIntensity;
-    outAlpha += demoIntensity;
   }
 
   if (outAlpha <= 0.001) {
@@ -139,18 +110,8 @@ export interface AwakeningRenderParams {
   dpr: number;
   time: number;
   pollenVisibility: number;
-  touchNdc: readonly [number, number];
-  touchAlpha: number;
-  holdProgress: number;
-  rippleTime: number;
-  streamActive: number;
-  streamHead: number;
-  streamTail: number;
   flowerTargetNdc: readonly [number, number];
-  demoPosNdc: readonly [number, number];
-  demoParticleAlpha: number;
-  demoRingAlpha: number;
-  demoFill: number;
+  state: AwakeningStateController;
   reducedMotion: boolean;
 }
 
@@ -163,7 +124,7 @@ interface PollenSeed {
   pinkMix: number;
 }
 
-const MAX_PARTICLES = 160;
+const MAX_PARTICLES = 220;
 const FLOATS_PER_PARTICLE = 7; // x, y, r, g, b, size, alpha
 
 function compile(
@@ -199,19 +160,6 @@ function link(
   return prog;
 }
 
-function quadBezier(
-  p0: readonly [number, number],
-  ctrl: readonly [number, number],
-  p1: readonly [number, number],
-  t: number
-): [number, number] {
-  const m = 1 - t;
-  return [
-    m * m * p0[0] + 2 * m * t * ctrl[0] + t * t * p1[0],
-    m * m * p0[1] + 2 * m * t * ctrl[1] + t * t * p1[1],
-  ];
-}
-
 export class AwakeningRenderer {
   private gl: WebGLRenderingContext;
   private quadProgram: WebGLProgram;
@@ -225,9 +173,6 @@ export class AwakeningRenderer {
     uTouchAlpha: WebGLUniformLocation | null;
     uHoldProgress: WebGLUniformLocation | null;
     uRippleTime: WebGLUniformLocation | null;
-    uDemoPos: WebGLUniformLocation | null;
-    uDemoRingAlpha: WebGLUniformLocation | null;
-    uDemoFill: WebGLUniformLocation | null;
   };
 
   private ptProgram: WebGLProgram;
@@ -256,9 +201,6 @@ export class AwakeningRenderer {
       uTouchAlpha: gl.getUniformLocation(this.quadProgram, "uTouchAlpha"),
       uHoldProgress: gl.getUniformLocation(this.quadProgram, "uHoldProgress"),
       uRippleTime: gl.getUniformLocation(this.quadProgram, "uRippleTime"),
-      uDemoPos: gl.getUniformLocation(this.quadProgram, "uDemoPos"),
-      uDemoRingAlpha: gl.getUniformLocation(this.quadProgram, "uDemoRingAlpha"),
-      uDemoFill: gl.getUniformLocation(this.quadProgram, "uDemoFill"),
     };
 
     const qb = gl.createBuffer();
@@ -332,22 +274,23 @@ export class AwakeningRenderer {
       dpr,
       time,
       pollenVisibility,
-      touchNdc,
-      touchAlpha,
-      holdProgress,
-      rippleTime,
-      streamActive,
-      streamHead,
-      streamTail,
       flowerTargetNdc,
-      demoPosNdc,
-      demoParticleAlpha,
-      demoRingAlpha,
-      demoFill,
+      state,
       reducedMotion,
     } = params;
 
-    const hasQuad = touchAlpha > 0.001 || demoRingAlpha > 0.001;
+    const {
+      touchNdcX,
+      touchNdcY,
+      touchAlpha,
+      holdProgress,
+      rippleTime,
+      streamFade: streamActive,
+      streamHead,
+      streamTail,
+    } = state;
+
+    const hasQuad = touchAlpha > 0.001;
     let ptCount = 0;
 
     // A. Ambient glowing pollen around the solitary flower
@@ -375,100 +318,184 @@ export class AwakeningRenderer {
           g,
           b,
           p.size * dpr,
-          0.38 * twinkle * pollenVisibility
+          0.36 * twinkle * pollenVisibility
         );
       }
     }
 
-    // B. One-time demonstration particle
-    if (demoParticleAlpha > 0.002) {
-      const pulse = 1 + 0.18 * Math.sin(time * 2.8);
+    // B. Phase Zero: subtle wandering champagne spark + delicate curved light strand + soft dissolve
+    if (!reducedMotion && state.sparkActive && state.sparkAlpha > 0.002) {
+      const sa = state.sparkAlpha;
+      const trailSpan = state.sparkTrailEnd - state.sparkTrailStart;
+      if (trailSpan > 0.01) {
+        const strandSamples = 20;
+        for (let i = 0; i < strandSamples; i++) {
+          const frac = i / (strandSamples - 1);
+          const u = state.sparkTrailStart + frac * trailSpan;
+          const [sx, sy] = evaluateQuadBezier(
+            state.sparkStartX,
+            state.sparkStartY,
+            state.sparkCtrlX,
+            state.sparkCtrlY,
+            state.sparkEndX,
+            state.sparkEndY,
+            u
+          );
+          const taper = Math.pow(frac, 1.35) * (1 - 0.15 * frac);
+          ptCount = this.pushParticle(
+            ptCount,
+            sx,
+            sy,
+            0.96,
+            0.84,
+            0.73,
+            (2.8 + 2.6 * frac) * dpr,
+            0.28 * taper * sa
+          );
+        }
+      }
+
+      // Outer warm champagne aura + crisp inner spark head
       ptCount = this.pushParticle(
         ptCount,
-        demoPosNdc[0],
-        demoPosNdc[1],
-        0.98,
-        0.8,
-        0.77,
-        9.5 * dpr * pulse,
-        0.58 * demoParticleAlpha
+        state.sparkPosX,
+        state.sparkPosY,
+        0.93,
+        0.82,
+        0.7,
+        12.5 * dpr,
+        0.38 * sa
       );
+      ptCount = this.pushParticle(
+        ptCount,
+        state.sparkPosX,
+        state.sparkPosY,
+        0.99,
+        0.95,
+        0.9,
+        5.8 * dpr,
+        0.82 * sa
+      );
+
+      // Dissolve into a few slow drifting motes after brushing the flower
+      if (state.sparkDissolveAlpha > 0.005) {
+        for (let i = 0; i < 6; i++) {
+          const angle = i * 1.05 + state.sparkCycleIndex * 0.8;
+          const drift = state.sparkDissolveProgress * (0.045 + (i % 3) * 0.018);
+          ptCount = this.pushParticle(
+            ptCount,
+            state.sparkEndX + Math.cos(angle) * drift,
+            state.sparkEndY + Math.sin(angle) * drift,
+            0.94,
+            0.81,
+            0.71,
+            3.6 * dpr,
+            0.44 * state.sparkDissolveAlpha
+          );
+        }
+      }
     }
 
     // C. Touch gathering motes + curved Bezier energy filament & travelling light motes
     if (touchAlpha > 0.002) {
-      const gatherCount = reducedMotion ? 0 : 14;
+      const gatherCount = reducedMotion ? 0 : 12;
       for (let i = 0; i < gatherCount; i++) {
         const phase = (i / gatherCount) * Math.PI * 2;
         const cycle = (time * 0.85 + i * 0.19) % 1;
         const radius = (1 - cycle) * (0.14 - 0.04 * holdProgress);
         const ang = phase + cycle * 2.4;
-        const gx = touchNdc[0] + (Math.cos(ang) * radius) / Math.max(0.5, aspect);
-        const gy = touchNdc[1] + Math.sin(ang) * radius;
+        const gx = touchNdcX + (Math.cos(ang) * radius) / Math.max(0.5, aspect);
+        const gy = touchNdcY + Math.sin(ang) * radius;
         const fade = Math.sin(cycle * Math.PI) * touchAlpha;
         ptCount = this.pushParticle(
           ptCount,
           gx,
           gy,
           1.0,
-          0.82,
-          0.78,
-          (4.2 + 3.0 * holdProgress) * dpr,
-          0.55 * fade
+          0.85,
+          0.79,
+          (4.0 + 2.8 * holdProgress) * dpr,
+          0.52 * fade
         );
       }
     }
 
     if (streamActive > 0.002 && streamHead > streamTail + 0.005) {
-      const dx = flowerTargetNdc[0] - touchNdc[0];
-      const dy = flowerTargetNdc[1] - touchNdc[1];
-      const dist = Math.hypot(dx, dy);
-
-      // Natural curved quadratic Bezier trajectory (never a straight laser beam)
-      const invLen = dist > 0.001 ? 1 / dist : 1;
-      const nx = -dy * invLen;
-      const ny = dx * invLen;
-      const arcSign = touchNdc[0] >= 0 ? 1 : -1;
-      const curveOffset = Math.max(0.14, dist * 0.3) * arcSign;
-      const ctrl: [number, number] = [
-        (touchNdc[0] + flowerTargetNdc[0]) * 0.5 +
-          nx * curveOffset +
-          0.02 * Math.sin(time * 1.4),
-        (touchNdc[1] + flowerTargetNdc[1]) * 0.5 +
-          ny * curveOffset +
-          0.02 * Math.cos(time * 1.1),
-      ];
+      const [ctrlX, ctrlY] = computeEnergyCurveControl(
+        touchNdcX,
+        touchNdcY,
+        flowerTargetNdc[0],
+        flowerTargetNdc[1],
+        time
+      );
 
       // Soft tapered luminous filament made of overlapping Gaussian point-sprites
-      const filamentSteps = 76;
+      const filamentSteps = 72;
       for (let i = 0; i < filamentSteps; i++) {
         const u = streamTail + (i / (filamentSteps - 1)) * (streamHead - streamTail);
-        const [bx, by] = quadBezier(touchNdc, ctrl, flowerTargetNdc, u);
+        const [bx, by] = evaluateQuadBezier(
+          touchNdcX,
+          touchNdcY,
+          ctrlX,
+          ctrlY,
+          flowerTargetNdc[0],
+          flowerTargetNdc[1],
+          u
+        );
         const edgeSoftness = Math.sin(
           ((u - streamTail) / Math.max(0.01, streamHead - streamTail)) * Math.PI
         );
-        const size = (4.5 + 4.0 * edgeSoftness + 2.5 * holdProgress) * dpr;
-        const alpha = (0.08 + 0.14 * holdProgress) * edgeSoftness * streamActive;
+        const size = (4.0 + 3.4 * edgeSoftness + 2.2 * holdProgress) * dpr;
+        const alpha = (0.075 + 0.135 * holdProgress) * edgeSoftness * streamActive;
         ptCount = this.pushParticle(
           ptCount,
           bx,
           by,
-          1.0,
-          0.83 - 0.18 * u,
-          0.8 - 0.08 * u,
+          0.99,
+          0.86 - 0.16 * u,
+          0.78 - 0.06 * u,
           size,
           alpha
         );
       }
 
+      // Subtle leading light bead at the frontier of the stream
+      const [hx, hy] = evaluateQuadBezier(
+        touchNdcX,
+        touchNdcY,
+        ctrlX,
+        ctrlY,
+        flowerTargetNdc[0],
+        flowerTargetNdc[1],
+        streamHead
+      );
+      ptCount = this.pushParticle(
+        ptCount,
+        hx,
+        hy,
+        0.99,
+        0.94,
+        0.88,
+        (7.5 + 3.5 * holdProgress) * dpr,
+        (0.55 + 0.3 * holdProgress) * streamActive
+      );
+
       // Travelling luminous motes riding along the curved stream towards the flower
       if (!reducedMotion) {
-        const travelerCount = 20;
+        const travelerCount = 18;
         for (let i = 0; i < travelerCount; i++) {
           const offset = i / travelerCount;
           const rawT = (time * (0.65 + 0.35 * holdProgress) + offset) % 1;
           if (rawT < streamTail || rawT > streamHead) continue;
-          const [tx, ty] = quadBezier(touchNdc, ctrl, flowerTargetNdc, rawT);
+          const [tx, ty] = evaluateQuadBezier(
+            touchNdcX,
+            touchNdcY,
+            ctrlX,
+            ctrlY,
+            flowerTargetNdc[0],
+            flowerTargetNdc[1],
+            rawT
+          );
           const spanFade = Math.sin(
             ((rawT - streamTail) / Math.max(0.01, streamHead - streamTail)) *
               Math.PI
@@ -478,13 +505,37 @@ export class AwakeningRenderer {
             tx,
             ty,
             1.0,
-            0.88,
-            0.82,
-            (5.0 + 3.5 * spanFade) * dpr,
-            0.62 * spanFade * streamActive
+            0.89,
+            0.81,
+            (4.8 + 3.0 * spanFade) * dpr,
+            0.6 * spanFade * streamActive
           );
         }
       }
+    }
+
+    // D. Early-release dissolve motes + Stage 5 completion outward sparkle
+    for (let i = 0; i < MAX_TRANSIENT_MOTES; i++) {
+      if (state.moteActive[i] === 0) continue;
+      const life = state.moteLife[i];
+      if (life <= 0) continue;
+      const frac = state.moteAge[i] / life;
+      if (frac >= 1) continue;
+      const alpha = Math.sin(frac * Math.PI) * (state.moteActive[i] === 2 ? 0.78 : 0.62);
+      const tone = state.moteTone[i];
+      const r = 0.98 - 0.1 * tone;
+      const g = 0.88 - 0.32 * tone;
+      const b = 0.8 - 0.24 * tone;
+      ptCount = this.pushParticle(
+        ptCount,
+        state.moteX[i],
+        state.moteY[i],
+        r,
+        g,
+        b,
+        state.moteSize[i] * dpr * (1 - frac * 0.35),
+        alpha
+      );
     }
 
     if (!hasQuad && ptCount === 0) {
@@ -508,13 +559,10 @@ export class AwakeningRenderer {
       gl.vertexAttribPointer(this.quadAttrib, 2, gl.FLOAT, false, 8, 0);
 
       gl.uniform1f(this.quadUniforms.uAsp, aspect);
-      gl.uniform2f(this.quadUniforms.uTouchPos, touchNdc[0], touchNdc[1]);
+      gl.uniform2f(this.quadUniforms.uTouchPos, touchNdcX, touchNdcY);
       gl.uniform1f(this.quadUniforms.uTouchAlpha, touchAlpha);
       gl.uniform1f(this.quadUniforms.uHoldProgress, holdProgress);
       gl.uniform1f(this.quadUniforms.uRippleTime, rippleTime);
-      gl.uniform2f(this.quadUniforms.uDemoPos, demoPosNdc[0], demoPosNdc[1]);
-      gl.uniform1f(this.quadUniforms.uDemoRingAlpha, demoRingAlpha);
-      gl.uniform1f(this.quadUniforms.uDemoFill, demoFill);
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       gl.disableVertexAttribArray(this.quadAttrib);

@@ -11,7 +11,7 @@ attribute vec4 aMeta; // x: partId (0..3 flowers, 10..13 stems), y: uParam, z: r
 
 uniform mat3 uR;
 uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uMotion;
-uniform float uBouquetShift, uTouchPulse, uYOffset, uAwaken, uAwakenWave;
+uniform float uBouquetShift, uTouchPulse, uYOffset, uAwaken, uAwakenWave, uPetalHoldOpen, uEnergyArrival, uAmbientSpark;
 uniform float uLetterMode, uLetterVisibility, uBloomProgress, uPetalOpen, uPetalSpread, uFlowerScale, uFlowerBrightness, uStamenReveal;
 uniform vec2 uPan;
 uniform vec3 uAnchorShift;
@@ -101,11 +101,14 @@ void main() {
           p = fCenter + (p - fCenter) * uFlowerScale;
         }
       } else {
-        // Original solitary flower: blooms slightly wider in Phase 02 & responds to awakening energy
-        float openAmt = (flowerOpen + 0.22 * uAwaken) * uParam;
-        p += rad * (0.11 * openAmt + 0.04 * uTouchPulse * uParam);
-        p -= fAxis * (0.05 * openAmt);
-        p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.025 * uAwaken + 0.02 * uTouchPulse);
+        // Original solitary flower: blooms progressively during hold & transforms into bouquet
+        float petalMask = 1.0 - step(0.5, role);
+        float holdOpen = clamp(uPetalHoldOpen, 0.0, 1.0) * (1.0 - smoothstep(0.0, 0.35, flowerOpen));
+        float combinedOpen = flowerOpen + holdOpen * 0.65 * petalMask;
+        float openAmt = (combinedOpen + 0.14 * uAwaken * petalMask) * uParam;
+        p += rad * (0.115 * openAmt + 0.04 * uTouchPulse * uParam);
+        p -= fAxis * (0.055 * openAmt + 0.025 * holdOpen * petalMask * uParam * uParam);
+        p = fCenter + (p - fCenter) * (1.0 + 0.055 * flowerOpen + 0.018 * uEnergyArrival + 0.02 * uTouchPulse);
 
         // Gentle inward settle during initial emergence
         float invReveal = 1.0 - flowerRev;
@@ -179,21 +182,24 @@ void main() {
     float dimFactor = (0.32 + 0.68 * uBloomProgress) * clamp(uLetterVisibility, 0.0, 1.0);
     litCol = mix(bgBase, litCol * uFlowerBrightness, dimFactor);
     reveal *= clamp(uLetterVisibility, 0.0, 1.0);
-  } else if (uAwaken > 0.001) {
-    vec3 champagne = vec3(1.0, 0.87, 0.80);
+  } else if (uAwaken > 0.001 || uAmbientSpark > 0.001) {
+    vec3 champagne = vec3(1.0, 0.88, 0.80);
     vec3 goldenPink = vec3(1.0, 0.78, 0.72);
+    float totalWarmth = clamp(uAwaken + uAmbientSpark * 0.42, 0.0, 1.0);
     if (partId < 0.5) {
-      float centerGlow = (1.0 - smoothstep(0.0, 0.36, uParam)) * 0.42 * uAwaken;
-      float stamenGlow = (role > 0.5 && role < 1.5) ? 0.48 * uAwaken : 0.0;
+      float centerGlow = (1.0 - smoothstep(0.0, 0.38, uParam)) * (0.44 * uAwaken + 0.28 * uAmbientSpark);
+      float stamenGlow = (role > 0.5 && role < 1.5)
+        ? (0.54 * uAwaken + 0.34 * uAmbientSpark + 0.18 * uEnergyArrival)
+        : 0.0;
       float waveDist = abs(uParam - uAwakenWave);
       float petalWave = (role < 0.5)
-        ? (1.0 - smoothstep(0.0, 0.28, waveDist)) * 0.28 * uAwaken
+        ? (1.0 - smoothstep(0.0, 0.28, waveDist)) * 0.32 * uAwaken
         : 0.0;
-      litCol = mix(litCol, champagne, clamp(centerGlow + petalWave, 0.0, 0.55));
-      litCol = mix(litCol, goldenPink, clamp(stamenGlow, 0.0, 0.55));
-    } else if (abs(partId - 10.0) < 0.5) {
+      litCol = mix(litCol, champagne, clamp(centerGlow + petalWave + 0.08 * totalWarmth, 0.0, 0.62));
+      litCol = mix(litCol, goldenPink, clamp(stamenGlow, 0.0, 0.64));
+    } else if (abs(partId - 10.0) < 0.5 && uAwaken > 0.001) {
       float stemPulsePos = 1.0 - uAwakenWave;
-      float stemPulse = (1.0 - smoothstep(0.0, 0.25, abs(uParam - stemPulsePos))) * 0.45 * uAwaken;
+      float stemPulse = (1.0 - smoothstep(0.0, 0.25, abs(uParam - stemPulsePos))) * 0.48 * uAwaken;
       litCol = mix(litCol, champagne, stemPulse);
     }
   }

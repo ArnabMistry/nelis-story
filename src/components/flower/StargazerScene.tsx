@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
 import { AwakeningRenderer } from "@/lib/flower/awakeningRenderer";
+import { AwakeningStateController } from "@/lib/flower/awakeningState";
 import {
   generateStargazerBouquetBuffers,
   type StargazerDensity,
@@ -26,6 +27,27 @@ export type StargazerSceneMode =
   | "interactive"
   | "dissolving"
   | "letter-background";
+
+interface StargazerAwakeningDebugState {
+  sparkActive: boolean;
+  sparkAlpha: number;
+  ambientSparkGlow: number;
+  holdProgress: number;
+  petalHoldOpen: number;
+  awakenIntensity: number;
+  awakenWave: number;
+  energyArrival: number;
+  streamHead: number;
+  streamFade: number;
+  touchNdc: [number, number];
+  committed: boolean;
+  energyTransferProgress: number;
+  transformProgress: number;
+}
+
+type AwakeningDebugWindow = Window & {
+  __STARGAZER_AWAKENING__?: StargazerAwakeningDebugState;
+};
 
 interface StargazerSceneProps {
   /** Reveals the initial solitary Stargazer lily from darkness. */
@@ -385,6 +407,18 @@ export function StargazerScene({
         uYOffset: context.getUniformLocation(flowerProgram, "uYOffset"),
         uAwaken: context.getUniformLocation(flowerProgram, "uAwaken"),
         uAwakenWave: context.getUniformLocation(flowerProgram, "uAwakenWave"),
+        uPetalHoldOpen: context.getUniformLocation(
+          flowerProgram,
+          "uPetalHoldOpen"
+        ),
+        uEnergyArrival: context.getUniformLocation(
+          flowerProgram,
+          "uEnergyArrival"
+        ),
+        uAmbientSpark: context.getUniformLocation(
+          flowerProgram,
+          "uAmbientSpark"
+        ),
         uLetterMode: context.getUniformLocation(flowerProgram, "uLetterMode"),
         uLetterVisibility: context.getUniformLocation(
           flowerProgram,
@@ -513,25 +547,13 @@ export function StargazerScene({
       let letterTransitionBlend = 0;
       let smoothedLetterBloom = 0;
 
-      // Awakening choreography state
-      let timeSinceReady = 0;
-      let demoStarted = false;
-      let demoFinished = false;
-      let demoElapsed = 0;
-      let demoDismissFade = 1;
-
-      let holdProgress = 0;
-      let touchAlpha = 0;
-      let streamFade = 0;
-      let rippleTime = 0;
+      // Awakening choreography state machine (preallocated, zero per-frame allocations)
+      const awakeningState = new AwakeningStateController();
       let touchNdcX = 0.22;
       let touchNdcY = -0.32;
       let lastChargingState = false;
-
-      let energyTransferLocked = false;
-      let energyTransferProgress = 0;
-      let autoBouquetSignaled = false;
       let seenKeyboardTrigger = pointerInputRef.current.keyboardTriggerCount;
+      let lastTelemetryAtMs = 0;
 
       let lastNow = performance.now();
 
@@ -650,135 +672,71 @@ export function StargazerScene({
           onInitialReadyRef.current?.();
         }
 
+        const motion = isReduced ? 0 : 1;
         const input = pointerInputRef.current;
+        const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
 
-        // 1. One-time invitation demonstration (interactive single-flower phase only)
-        if (
-          !isLetterBg &&
-          reportedInitialReady &&
-          awaitingAwakeningRef.current &&
-          !isReduced
-        ) {
-          timeSinceReady += dt * 1000;
-          if (!demoStarted && timeSinceReady >= ANIMATION_TIMING.invitationDelayMs) {
-            demoStarted = true;
-          }
-          if (demoStarted && !demoFinished) {
-            demoElapsed += dt * 1000;
-            if (demoElapsed >= ANIMATION_TIMING.invitationDemoMs) {
-              demoFinished = true;
-              onInvitationCompleteRef.current?.();
-            }
+        const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
+        const flowerCenterNdcX = (motion * pointer.x * 0.045 * focalSingle) / Math.max(0.2, asp) / 6;
+        const flowerCenterNdcY = (motion * -pointer.y * 0.035 * focalSingle) / 6;
+
+        // 1. Update exact pointer NDC when holding
+        if (awaitingAwakeningRef.current && !awakeningState.committed && input.isHolding) {
+          const rect = targetCanvas.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const targetX = clamp01((input.clientX - rect.left) / rect.width) * 2 - 1;
+            const targetY = 1 - clamp01((input.clientY - rect.top) / rect.height) * 2;
+            const follow = awakeningState.touchAlpha < 0.05 ? 1 : 0.24;
+            touchNdcX += (targetX - touchNdcX) * follow;
+            touchNdcY += (targetY - touchNdcY) * follow;
           }
         }
 
-        // 2. Touch-and-hold awakening & keyboard activation
+        // 2. Keyboard activation preserves accessible immediate commit
         if (input.keyboardTriggerCount !== seenKeyboardTrigger) {
           seenKeyboardTrigger = input.keyboardTriggerCount;
-          if (awaitingAwakeningRef.current && !energyTransferLocked) {
-            const aspNow = targetCanvas.width / Math.max(1, targetCanvas.height);
-            const focalNow = Math.min(6 / 1.72, (6 * aspNow) / 1.52);
-            touchNdcX = (0.56 * focalNow) / Math.max(0.2, aspNow) / 6;
-            touchNdcY = (-0.96 * focalNow) / 6;
-            holdProgress = 1;
-            touchAlpha = 1;
-            streamFade = 1;
-            energyTransferLocked = true;
-            demoDismissFade = 0;
-            onHoldCommittedRef.current?.();
-            if (!demoFinished) {
-              demoFinished = true;
-              onInvitationCompleteRef.current?.();
-            }
+          if (awaitingAwakeningRef.current && !awakeningState.committed) {
+            touchNdcX = (0.56 * focalSingle) / Math.max(0.2, asp) / 6;
+            touchNdcY = (-0.96 * focalSingle) / 6;
+            awakeningState.touchNdcX = touchNdcX;
+            awakeningState.touchNdcY = touchNdcY;
+            awakeningState.commitImmediate(flowerCenterNdcX, flowerCenterNdcY);
           }
         }
 
-        if (awaitingAwakeningRef.current && !energyTransferLocked) {
-          if (input.isHolding) {
-            const rect = targetCanvas.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              const targetX = clamp01((input.clientX - rect.left) / rect.width) * 2 - 1;
-              const targetY =
-                1 - clamp01((input.clientY - rect.top) / rect.height) * 2;
-              const follow = touchAlpha < 0.05 ? 1 : 0.24;
-              touchNdcX += (targetX - touchNdcX) * follow;
-              touchNdcY += (targetY - touchNdcY) * follow;
-            }
+        // 3. Step unified Wandering Spark + 5-Stage Progressive Hold + Early Release dissolution
+        awakeningState.step({
+          dtSec: dt,
+          timeSec: t,
+          aspect: asp,
+          isReady: reportedInitialReady,
+          awaitingAwakening: awaitingAwakeningRef.current,
+          isLetterBg,
+          reducedMotion: isReduced,
+          isHolding: input.isHolding,
+          touchNdcX,
+          touchNdcY,
+          flowerX: flowerCenterNdcX,
+          flowerY: flowerCenterNdcY,
+        });
 
-            if (!lastChargingState) {
-              lastChargingState = true;
-              onChargingChangeRef.current?.(true);
-            }
-
-            demoDismissFade = Math.max(0, demoDismissFade - dt * 3.5);
-            touchAlpha = Math.min(1, touchAlpha + dt * 4.5);
-            streamFade = Math.min(1, streamFade + dt * 3.2);
-            rippleTime += dt;
-
-            const holdRate = isReduced
-              ? 1 / 0.45
-              : 1000 / ANIMATION_TIMING.touchHoldDurationMs;
-            holdProgress = Math.min(1, holdProgress + dt * holdRate);
-
-            if (holdProgress >= 1) {
-              energyTransferLocked = true;
-              onHoldCommittedRef.current?.();
-              if (!demoFinished) {
-                demoFinished = true;
-                onInvitationCompleteRef.current?.();
-              }
-            }
-          } else {
-            if (lastChargingState) {
-              lastChargingState = false;
-              onChargingChangeRef.current?.(false);
-            }
-            const releaseFadeRate = 1000 / ANIMATION_TIMING.touchReleaseFadeMs;
-            touchAlpha = Math.max(0, touchAlpha - dt * releaseFadeRate);
-            streamFade = Math.max(0, streamFade - dt * releaseFadeRate * 1.2);
-            holdProgress = Math.max(0, holdProgress - dt * 1.6);
-            rippleTime += dt * 0.5;
-          }
+        if (awakeningState.chargingActive !== lastChargingState) {
+          lastChargingState = awakeningState.chargingActive;
+          onChargingChangeRef.current?.(awakeningState.chargingActive);
+        }
+        if (awakeningState.justCommitted) {
+          onHoldCommittedRef.current?.();
+          onInvitationCompleteRef.current?.();
+        }
+        if (awakeningState.justSignaledBouquet) {
+          onAwakeningTriggeredRef.current?.();
         }
 
-        // 3. Energy transfer -> flower awakening -> continuous bouquet transformation
-        let awakenIntensity = holdProgress * 0.28 * streamFade;
-        let awakenWave = 0;
-        let streamHead = clamp01((holdProgress - 0.1) / 0.72);
-        let streamTail = 0;
-
-        if (energyTransferLocked) {
-          if (isReduced) {
-            energyTransferProgress = 1;
-          } else {
-            energyTransferProgress = Math.min(
-              1,
-              energyTransferProgress +
-              (dt * 1000) / ANIMATION_TIMING.energyTransferMs
-            );
-          }
-
-          const et = energyTransferProgress;
-          streamHead = 1;
-          streamTail = easeOutCubic(windowRange(et, 0.0, 0.52));
-          touchAlpha = 1 - easeOutCubic(windowRange(et, 0.0, 0.35));
-          streamFade = 1 - easeOutCubic(windowRange(et, 0.38, 0.65));
-
-          awakenWave = easeInOutCubic(windowRange(et, 0.16, 0.95));
-          const bell = Math.sin(clamp01(windowRange(et, 0.08, 1.0)) * Math.PI);
-          awakenIntensity = Math.max(awakenIntensity, bell * 0.95);
-
-          // Seamlessly hand off into the 1-to-4 bouquet transformation aligned with ~3s chime
-          if (et >= 0.55 && !autoBouquetSignaled) {
-            autoBouquetSignaled = true;
-            onAwakeningTriggeredRef.current?.();
-          }
-        }
-
-        if (isLetterBg) {
-          awakenIntensity = 0;
-          awakenWave = 0;
-        }
+        const awakenIntensity = awakeningState.awakenIntensity;
+        const awakenWave = awakeningState.awakenWave;
+        const petalHoldOpen = awakeningState.petalHoldOpen;
+        const energyArrival = awakeningState.energyArrival;
+        const ambientSparkGlow = awakeningState.ambientSparkGlow;
 
         // 4. Reversible bouquet state progress (resets to solitary flower in letter-background mode)
         const desiredTarget = isLetterBg
@@ -870,7 +828,6 @@ export function StargazerScene({
           pointer.y = 0;
         }
 
-        const motion = isReduced ? 0 : 1;
         const rotScale = 1 - 0.25 * bouquetShift;
         const ay =
           motion *
@@ -896,12 +853,9 @@ export function StargazerScene({
           cx * cy,
         ]);
 
-        const asp = targetCanvas.width / Math.max(1, targetCanvas.height);
-
-        const focalSingle = Math.min(6 / 1.72, (6 * asp) / 1.52);
-        const focalBouquet = Math.min(6 / 2.15, (6 * asp) / 1.9);
+        const bouquetFocal = Math.min(6 / 2.15, (6 * asp) / 1.9);
         const focal =
-          focalSingle + (focalBouquet - focalSingle) * bouquetShift;
+          focalSingle + (bouquetFocal - focalSingle) * bouquetShift;
 
         const targetLift = asp > 1 ? 0.32 : 0.44;
         const bloom = smoothedLetterBloom;
@@ -948,6 +902,9 @@ export function StargazerScene({
         context.uniform1f(uniforms.uYOffset, yOffset);
         context.uniform1f(uniforms.uAwaken, awakenIntensity);
         context.uniform1f(uniforms.uAwakenWave, awakenWave);
+        context.uniform1f(uniforms.uPetalHoldOpen, petalHoldOpen);
+        context.uniform1f(uniforms.uEnergyArrival, energyArrival);
+        context.uniform1f(uniforms.uAmbientSpark, ambientSparkGlow);
         context.uniform1f(uniforms.uLetterMode, isLetterBg ? 1.0 : 0.0);
         context.uniform1f(
           uniforms.uLetterVisibility,
@@ -1022,55 +979,37 @@ export function StargazerScene({
           context.drawArrays(context.LINES, 0, hairDrawCount);
         }
 
-        // Compute one-time demo particle/ring parameters anchored to the rendered flower
-        const flowerCenterNdcX = (panX * focal) / Math.max(0.2, asp) / 6;
-        const flowerCenterNdcY = (panY * focal) / 6;
-
-        let demoPosX = flowerCenterNdcX;
-        let demoPosY = flowerCenterNdcY;
-        let demoParticleAlpha = 0;
-        let demoRingAlpha = 0;
-        let demoFill = 0;
-
-        if (demoStarted && !demoFinished && demoDismissFade > 0.01) {
-          const dp = clamp01(demoElapsed / ANIMATION_TIMING.invitationDemoMs);
-          // Drift gently straight below the flower, horizontally aligned with its centre
-          const worldDrop = asp > 1.1 ? -1.35 : -1.50;
-          const offsetY = (worldDrop * focal) / 6;
-          const drift = easeInOutCubic(windowRange(dp, 0.0, 0.34));
-          demoPosX = flowerCenterNdcX;
-          demoPosY = flowerCenterNdcY + offsetY * drift;
-
-          const emergeFade = easeOutCubic(windowRange(dp, 0.0, 0.12));
-          const endFade = 1 - easeOutCubic(windowRange(dp, 0.82, 1.0));
-          demoParticleAlpha = emergeFade * endFade * demoDismissFade;
-
-          const ringIn = easeOutCubic(windowRange(dp, 0.34, 0.46));
-          demoRingAlpha = ringIn * endFade * demoDismissFade;
-          demoFill = easeInOutCubic(windowRange(dp, 0.44, 0.8));
-        }
-
-        // Render pollen, invitation demo, touch ripple/glow only outside letter background
+        // Render ambient pollen, wandering spark, touch light & progressive stream only outside letter background
         if (!isLetterBg) {
           awakeningRenderer?.render({
             aspect: asp,
             dpr,
             time: t,
             pollenVisibility: reveal0 * (1 - 0.8 * bouquetShift),
-            touchNdc: [touchNdcX, touchNdcY],
-            touchAlpha,
-            holdProgress,
-            rippleTime,
-            streamActive: streamFade,
-            streamHead,
-            streamTail,
             flowerTargetNdc: [flowerCenterNdcX, flowerCenterNdcY],
-            demoPosNdc: [demoPosX, demoPosY],
-            demoParticleAlpha,
-            demoRingAlpha,
-            demoFill,
+            state: awakeningState,
             reducedMotion: isReduced,
           });
+        }
+
+        if (typeof window !== "undefined" && (now - lastTelemetryAtMs >= 40 || awakeningState.justCommitted)) {
+          lastTelemetryAtMs = now;
+          (window as AwakeningDebugWindow).__STARGAZER_AWAKENING__ = {
+            sparkActive: awakeningState.sparkActive,
+            sparkAlpha: awakeningState.sparkAlpha,
+            ambientSparkGlow,
+            holdProgress: awakeningState.holdProgress,
+            petalHoldOpen,
+            awakenIntensity,
+            awakenWave,
+            energyArrival,
+            streamHead: awakeningState.streamHead,
+            streamFade: awakeningState.streamFade,
+            touchNdc: [awakeningState.touchNdcX, awakeningState.touchNdcY],
+            committed: awakeningState.committed,
+            energyTransferProgress: awakeningState.energyTransferProgress,
+            transformProgress,
+          };
         }
 
         const settledReduced =
@@ -1078,7 +1017,7 @@ export function StargazerScene({
           activeRef.current &&
           revealProgress >= 1 &&
           !input.isHolding &&
-          !energyTransferLocked &&
+          !awakeningState.committed &&
           transformProgress === desiredTarget &&
           (!isLetterBg ||
             (letterTransitionBlend >= 1 &&
