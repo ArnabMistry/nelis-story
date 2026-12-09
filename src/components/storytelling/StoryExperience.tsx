@@ -1153,27 +1153,6 @@ export function StoryExperience() {
             </p>
           </div>
 
-          {/* Discreet mute/sound toggle during flower awakening before Scene 5 message/heart */}
-          {flowerReady && !bouquetMessageActive && !isDissolvingToLetter && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-              <button
-                type="button"
-                data-sound-toggle="true"
-                onPointerDown={soundTapHandlers.onPointerDown}
-                onPointerUp={soundTapHandlers.onPointerUp}
-                onPointerCancel={soundTapHandlers.onPointerCancel}
-                onClick={soundTapHandlers.onClick}
-                aria-pressed={soundEnabled}
-                className={`${MICRO_ACTION_BUTTON_CLASS} opacity-100`}
-                aria-label={
-                  soundEnabled ? "Mute sound effects" : "Enable sound effects"
-                }
-              >
-                {soundEnabled ? "Sound on" : "Sound off"}
-              </button>
-            </div>
-          )}
-
           {/* Scenes 5–6 — Light-written bouquet message & hand-drawn heart */}
           {bouquetMessageActive && (
             <BouquetMessageOverlay
