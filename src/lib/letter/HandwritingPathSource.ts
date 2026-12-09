@@ -129,12 +129,20 @@ interface WordDomRun {
  * Walks an already laid-out (invisible) HTML element to read the exact document-coordinate
  * word boxes produced by Cormorant Garamond responsive wrapping, without mutating layout.
  */
-function extractWordDomRuns(element: HTMLElement): WordDomRun[] {
+function extractWordDomRuns(
+  element: HTMLElement,
+  scrollContainer?: HTMLElement | null
+): WordDomRun[] {
   const runs: WordDomRun[] = [];
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  const scrollX = window.scrollX;
-  const scrollY = window.scrollY;
+  const containerRect = scrollContainer?.getBoundingClientRect();
+  const scrollX = scrollContainer
+    ? scrollContainer.scrollLeft - (containerRect?.left ?? 0)
+    : window.scrollX;
+  const scrollY = scrollContainer
+    ? scrollContainer.scrollTop - (containerRect?.top ?? 0)
+    : window.scrollY;
 
   let current = walker.nextNode();
   while (current) {
@@ -179,13 +187,14 @@ function extractWordDomRuns(element: HTMLElement): WordDomRun[] {
  */
 export function compileSectionHandwritingStrokes(
   sectionId: string,
-  element: HTMLElement
+  element: HTMLElement,
+  scrollContainer?: HTMLElement | null
 ): CompiledSectionStrokes | null {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return null;
   }
 
-  const runs = extractWordDomRuns(element);
+  const runs = extractWordDomRuns(element, scrollContainer);
   if (runs.length === 0) return null;
 
   const units: CharacterStrokeUnit[] = [];

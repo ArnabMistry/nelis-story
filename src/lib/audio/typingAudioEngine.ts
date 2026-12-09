@@ -157,6 +157,25 @@ export interface CinematicSfxPlayOptions {
   loop?: boolean;
   loopStartSec?: number;
   loopEndSec?: number;
+  /** Initial normalized [0..1] progress for progress-attenuated cues such as letter-reveal. */
+  progress?: number;
+}
+
+/**
+ * Computes a smooth, perceptually gradual attenuation curve for sustained writing audio.
+ * Starts at `baseGain` at 0%, fades softly across mid-letter writing, becomes a bare whisper
+ * near the end (~95%), and reaches complete silence (0) at 100% completion.
+ */
+export function computeWritingProgressGain(
+  baseGain: number,
+  progress: number
+): number {
+  const safeBase = Number.isFinite(baseGain)
+    ? Math.max(0, Math.min(1, baseGain))
+    : 0;
+  const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+  if (p >= 1) return 0;
+  return safeBase * Math.pow(1 - p, 1.55);
 }
 
 const DEFAULT_SRC = "/audio/sfx/typing-key.mp3";
@@ -221,7 +240,10 @@ interface SfxCueState {
     requestId: number;
     source: AudioBufferSourceNodeLike;
     gain: GainNodeLike;
+    baseGain: number;
     individualGain: number;
+    fadeInEndTime: number;
+    progress: number;
     fadingOut: boolean;
   } | null;
   fallbackEl: HTMLAudioElement | null;
@@ -2220,7 +2242,15 @@ export class TypingAudioEngine {
           ? Math.min(remainingDur, Math.max(0.05, capSec))
           : remainingDur;
 
-      const peakGain = Math.max(0, Math.min(1, options.volume ?? cue.preset.defaultVolume));
+      const baseGain = Math.max(
+        0,
+        Math.min(1, options.volume ?? cue.preset.defaultVolume)
+      );
+      const initialProgress = Math.max(0, Math.min(1, options.progress ?? 0));
+      const peakGain =
+        initialProgress > 0
+          ? Math.max(0.0001, computeWritingProgressGain(baseGain, initialProgress))
+          : baseGain;
       const fadeInSec = Math.min(options.fadeInSec ?? cue.preset.fadeInSec, playSec * 0.35);
       const fadeOutSec = isLooping
         ? 0
@@ -2271,7 +2301,10 @@ export class TypingAudioEngine {
         requestId,
         source,
         gain: voiceGain,
+        baseGain,
         individualGain: peakGain,
+        fadeInEndTime: now + fadeInSec,
+        progress: initialProgress,
         fadingOut: false,
       };
       cue.activeVoice = voiceEntry;
@@ -2401,6 +2434,63 @@ export class TypingAudioEngine {
       });
     } catch {
       // Ignore fallback error
+    }
+  }
+
+  /**
+   * Smoothly attenuates an active (or pending) cinematic SFX cue in continuous sync with
+   * normalized visual progress `[0..1]`, reaching complete silence cleanly at `1`.
+   */
+  public setSfxCueProgress(cueId: CinematicSfxId, progress: number): void {
+    const cue = this.sfxStates[cueId];
+    if (!cue || this.disposed || !this.enabled) return;
+
+    const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+
+    if (cue.pendingRequest) {
+      cue.pendingRequest.options = {
+        ...cue.pendingRequest.options,
+        progress: p,
+      };
+    }
+
+    if (p >= 1) {
+      this.fadeOutSfxCue(cueId, 0.45);
+      return;
+    }
+
+    if (cue.activeVoice && this.audioCtx) {
+      const voice = cue.activeVoice;
+      if (voice.fadingOut) return;
+      const targetGain = Math.max(
+        0.0001,
+        computeWritingProgressGain(voice.baseGain, p)
+      );
+      voice.progress = p;
+      voice.individualGain = targetGain;
+      try {
+        const now = this.audioCtx.currentTime;
+        const scheduleAt = Math.max(now, voice.fadeInEndTime);
+        if (typeof voice.gain.gain.setTargetAtTime === "function") {
+          voice.gain.gain.setTargetAtTime(targetGain, scheduleAt, 0.14);
+        } else {
+          voice.gain.gain.linearRampToValueAtTime(targetGain, scheduleAt + 0.16);
+        }
+      } catch {
+        // Ignore gain automation error on closed or stopped context
+      }
+      return;
+    }
+
+    if (cue.fallbackEl && !cue.fallbackEl.paused) {
+      try {
+        cue.fallbackEl.volume = computeWritingProgressGain(
+          cue.preset.defaultVolume,
+          p
+        );
+      } catch {
+        // Ignore fallback volume adjustments
+      }
     }
   }
 

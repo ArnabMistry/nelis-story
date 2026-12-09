@@ -859,13 +859,14 @@ export function StargazerScene({
 
         const targetLift = asp > 1 ? 0.32 : 0.44;
         const bloom = smoothedLetterBloom;
-        const petalOpen = isLetterBg ? 0.15 + 0.85 * easeInOutCubic(bloom) : 1.0;
-        const petalSpread = isLetterBg ? 0.18 + 0.82 * easeOutCubic(windowRange(bloom, 0.12, 1.0)) : 0.0;
-        const flowerScale = isLetterBg ? 0.55 + 0.55 * easeInOutCubic(bloom) : 1.0;
-        const flowerBrightness = isLetterBg ? 0.35 + 0.43 * easeOutCubic(bloom) : 1.0;
-        const stamenReveal = isLetterBg ? 0.1 + 0.9 * easeOutCubic(windowRange(bloom, 0.22, 0.88)) : 1.0;
-        const letterStemGrowth = isLetterBg ? 0.45 + 0.55 * easeInOutCubic(bloom) : stem0;
-        const letterYOffset = isLetterBg ? -0.22 + 0.28 * easeOutCubic(bloom) : targetLift * bouquetShift;
+        const petalOpen = isLetterBg ? 0.28 + 0.72 * easeInOutCubic(bloom) : 1.0;
+        const petalSpread = isLetterBg ? 0.22 + 0.78 * easeOutCubic(windowRange(bloom, 0.12, 1.0)) : 0.0;
+        // Keep scale, stem, and vertical offset stationary relative to viewport so the backdrop never moves with scroll
+        const flowerScale = isLetterBg ? 0.88 : 1.0;
+        const flowerBrightness = isLetterBg ? 0.36 + 0.34 * easeOutCubic(bloom) : 1.0;
+        const stamenReveal = isLetterBg ? 0.16 + 0.84 * easeOutCubic(windowRange(bloom, 0.22, 0.88)) : 1.0;
+        const letterStemGrowth = isLetterBg ? 1.0 : stem0;
+        const letterYOffset = isLetterBg ? -0.02 : targetLift * bouquetShift;
 
         const yOffset = letterYOffset;
 
@@ -876,8 +877,8 @@ export function StargazerScene({
         );
         const ptSize = isCompactDevice ? basePtSize * 1.12 : basePtSize;
 
-        const panX = motion * pointer.x * 0.045;
-        const panY = motion * -pointer.y * 0.035;
+        const panX = isLetterBg ? 0 : motion * pointer.x * 0.045;
+        const panY = isLetterBg ? 0 : motion * -pointer.y * 0.035;
 
         context.useProgram(flowerProgram);
         context.depthMask(true);
@@ -1052,6 +1053,7 @@ export function StargazerScene({
       window.addEventListener("scroll", handleLetterScrollRedraw, {
         passive: true,
       });
+      window.addEventListener("nelis:letter-scroll", handleLetterScrollRedraw);
 
       scheduleDraw();
 
@@ -1059,6 +1061,7 @@ export function StargazerScene({
         disposed = true;
         window.removeEventListener("resize", handleResize);
         window.removeEventListener("scroll", handleLetterScrollRedraw);
+        window.removeEventListener("nelis:letter-scroll", handleLetterScrollRedraw);
         window.removeEventListener("pointermove", updatePointerFromEvent);
         window.removeEventListener("pointerdown", updatePointerFromEvent);
         window.removeEventListener("pointerup", handlePointerLeave);

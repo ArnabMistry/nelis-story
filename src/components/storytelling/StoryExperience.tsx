@@ -67,7 +67,8 @@ export function StoryExperience() {
   const [state, setState] = useState<OpeningState>("cosmic-prelude");
   const [beatPhase, setBeatPhase] = useState<BeatPhase>("dark");
   const [revealedCount, setRevealedCount] = useState(0);
-  const [runKey, setRunKey] = useState(0);
+  const [runKey] = useState(0);
+  const [letterRunKey, setLetterRunKey] = useState(0);
 
   const [glowVisible, setGlowVisible] = useState(false);
   const [flowerReady, setFlowerReady] = useState(false);
@@ -763,12 +764,18 @@ export function StoryExperience() {
   const handleLetterWritingStart = useCallback(() => {
     typingAudioRef.current?.playSfxCue("letter-reveal", {
       triggerSource: "lifecycle",
-      dedupKey: `letter-reveal-${runKey}`,
+      dedupKey: `letter-reveal-${runKey}-${letterRunKey}`,
+      progress: 0,
     });
-  }, [runKey]);
+  }, [runKey, letterRunKey]);
+
+  const handleLetterWritingProgress = useCallback((progress: number) => {
+    typingAudioRef.current?.setSfxCueProgress("letter-reveal", progress);
+  }, []);
 
   const handleLetterWritingComplete = useCallback(() => {
-    typingAudioRef.current?.fadeOutSfxCue("letter-reveal", 0.72);
+    typingAudioRef.current?.setSfxCueProgress("letter-reveal", 1);
+    typingAudioRef.current?.fadeOutSfxCue("letter-reveal", 0.65);
   }, []);
 
   const handleLetterEntered = useCallback(() => {
@@ -847,30 +854,11 @@ export function StoryExperience() {
   }, [state]);
 
   const handleReplay = useCallback(() => {
+    // Scope Replay strictly to the Anniversary Letter experience without restarting earlier scenes
     typingAudioRef.current?.resetForReplay();
-    awakeningCommittedRef.current = false;
-    activeHoldPointerIdRef.current = null;
-    pointerInputRef.current = {
-      isHolding: false,
-      clientX: 0,
-      clientY: 0,
-      keyboardTriggerCount: 0,
-    };
-    setGlowVisible(false);
-    setFlowerReady(false);
-    setAwaitingAwakening(true);
-    setShowInvitationLine(false);
-    setHasInteractedWithFlower(false);
-    setIsCharging(false);
-    setFlowerTargetMode("single");
-    setFlowerInteractionState("single");
-    setBouquetMessageActive(false);
-    setHeartOrigin(null);
     letterBloomRef.current = 0;
-    setRevealedCount(0);
-    setBeatPhase("dark");
-    setRunKey((prev) => prev + 1);
-    setState("opening");
+    setState("firework");
+    setLetterRunKey((prev) => prev + 1);
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
@@ -1172,12 +1160,13 @@ export function StoryExperience() {
       {/* Scene 7 — Continuous spark launch, 8-ray firework & handwritten anniversary letter */}
       {heartOrigin && (
         <AnniversaryLetterScene
-          key={`letter-${runKey}`}
+          key={`letter-${runKey}-${letterRunKey}`}
           heartOrigin={heartOrigin}
           reducedMotion={reducedMotion}
           letterBloomRef={letterBloomRef}
           onFireworkStart={handleFireworkStart}
           onWritingStart={handleLetterWritingStart}
+          onWritingProgress={handleLetterWritingProgress}
           onWritingComplete={handleLetterWritingComplete}
           onLetterEntered={handleLetterEntered}
           onReplay={handleReplay}

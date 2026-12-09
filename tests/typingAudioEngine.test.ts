@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   TypingAudioEngine,
+  computeWritingProgressGain,
   type AudioBufferLike,
   type AudioBufferSourceNodeLike,
   type AudioContextLike,
@@ -94,6 +95,7 @@ class MockAudioContext implements AudioContextLike {
   sampleRate = 44100;
   destination = {};
   masterGainNode: (GainNodeLike & { gain: ReturnType<typeof createFakeAudioParam> }) | null = null;
+  gains: Array<GainNodeLike & { gain: ReturnType<typeof createFakeAudioParam> }> = [];
   sources: MockAudioBufferSource[] = [];
   resumeCalls = 0;
   private listeners = new Map<string, Set<() => void>>();
@@ -165,6 +167,7 @@ class MockAudioContext implements AudioContextLike {
     if (!this.masterGainNode) {
       this.masterGainNode = node;
     }
+    this.gains.push(node);
     return node;
   }
 
@@ -1230,5 +1233,87 @@ test("rejected resume on first trusted gesture leaves context locked and allows 
   assert.equal(secondAttempt, true);
   assert.equal(engine.isAudioUnlocked(), true);
   assert.equal(contextCount, 1);
+  engine.dispose();
+});
+
+test("letter-reveal writing audio attenuates smoothly with progress, stops at 100%, respects mute, and resets on replay", async () => {
+  // 1. Pure attenuation curve monotonically softens and hits 0 at completion
+  const g0 = computeWritingProgressGain(0.15, 0);
+  const g20 = computeWritingProgressGain(0.15, 0.2);
+  const g40 = computeWritingProgressGain(0.15, 0.4);
+  const g60 = computeWritingProgressGain(0.15, 0.6);
+  const g80 = computeWritingProgressGain(0.15, 0.8);
+  const g95 = computeWritingProgressGain(0.15, 0.95);
+  const g100 = computeWritingProgressGain(0.15, 1);
+  assert.equal(g0, 0.15);
+  assert.ok(g20 < g0 && g40 < g20 && g60 < g40 && g80 < g60 && g95 < g80);
+  assert.ok(g95 < 0.005);
+  assert.equal(g100, 0);
+
+  // 2. Engine updates GainNode smoothly via setSfxCueProgress and restores on replay
+  const mockCtx = new MockAudioContext(true);
+  mockCtx.decodeAudioData = async () =>
+    new MockBuffer(Math.round(44100 * 8.88), 44100, 0.25);
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: async () => ({
+      ok: true,
+      async arrayBuffer() {
+        return new ArrayBuffer(4096);
+      },
+    }),
+  });
+
+  await engine.unlockSyncFromGesture({ eventId: 301, isTrusted: true });
+  engine.preloadSfxCues(["letter-reveal"]);
+  await flushMicrotasks();
+
+  engine.playSfxCue("letter-reveal", {
+    triggerSource: "lifecycle",
+    dedupKey: "letter-reveal-0-0",
+    progress: 0,
+  });
+
+  assert.equal(mockCtx.gains.length >= 2, true);
+  const voiceGain = mockCtx.gains[mockCtx.gains.length - 1];
+  const voiceSource = mockCtx.sources[mockCtx.sources.length - 1];
+  assert.equal(voiceSource.startedCalls.length, 1);
+
+  mockCtx.currentTime = 0.5;
+  engine.setSfxCueProgress("letter-reveal", 0.4);
+  const midGain = voiceGain.gain.value;
+  assert.ok(Math.abs(midGain - g40) < 0.002);
+
+  engine.setSfxCueProgress("letter-reveal", 0.85);
+  const lateGain = voiceGain.gain.value;
+  assert.ok(lateGain < midGain);
+
+  // Reaching 1.0 fades smoothly to silence and stops the source
+  engine.setSfxCueProgress("letter-reveal", 1);
+  assert.equal(voiceSource.stoppedCalls.length, 1);
+  assert.equal(voiceGain.gain.value <= 0.0002, true);
+
+  // Replay clears previous cue and starts a fresh source back at initial 0% volume
+  engine.resetForReplay();
+  mockCtx.currentTime = 1.2;
+  engine.playSfxCue("letter-reveal", {
+    triggerSource: "lifecycle",
+    dedupKey: "letter-reveal-0-1",
+    progress: 0,
+  });
+  const replayGain = mockCtx.gains[mockCtx.gains.length - 1];
+  const replaySource = mockCtx.sources[mockCtx.sources.length - 1];
+  assert.notEqual(replaySource, voiceSource);
+  assert.equal(replaySource.startedCalls.length, 1);
+  assert.ok(Math.abs(replayGain.gain.value - 0.15) < 0.002);
+
+  // Explicit mute silences immediately and progress updates never unmute
+  await engine.setEnabledFromGesture(false, { isTrusted: true });
+  engine.setSfxCueProgress("letter-reveal", 0.1);
+  assert.equal(engine.isEnabled(), false);
+  assert.equal(engine.getMasterGainValue(), 0);
+
   engine.dispose();
 });

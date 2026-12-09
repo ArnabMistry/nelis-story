@@ -105,6 +105,7 @@ export class ParticleEngine {
   private height = 0;
   private dpr = 1;
   private scrollY = 0;
+  private scrollContainer: HTMLElement | null = null;
   private reducedMotion = false;
   private destroyed = false;
 
@@ -132,7 +133,11 @@ export class ParticleEngine {
   private rafId = 0;
   private lastNow = 0;
 
-  constructor(canvas: HTMLCanvasElement, reducedMotion: boolean) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    reducedMotion: boolean,
+    scrollContainer?: HTMLElement | null
+  ) {
     const ctx = canvas.getContext("2d");
     if (!ctx) {
       throw new Error("Canvas 2D context unavailable for ParticleEngine");
@@ -141,6 +146,7 @@ export class ParticleEngine {
     this.canvas = canvas;
     this.ctx = ctx;
     this.reducedMotion = reducedMotion;
+    this.scrollContainer = scrollContainer ?? null;
 
     this.heads = Array.from(
       { length: FIREWORK_RAY_COUNT },
@@ -152,7 +158,11 @@ export class ParticleEngine {
     );
 
     this.handleResize();
-    this.scrollY = typeof window !== "undefined" ? window.scrollY : 0;
+    this.scrollY = this.scrollContainer
+      ? this.scrollContainer.scrollTop
+      : typeof window !== "undefined"
+        ? window.scrollY
+        : 0;
     this.isCompactDevice =
       typeof window !== "undefined" &&
       (window.innerWidth < 520 ||
@@ -162,13 +172,16 @@ export class ParticleEngine {
 
     if (typeof window !== "undefined") {
       window.addEventListener("resize", this.handleResize, { passive: true });
-      window.addEventListener("scroll", this.handleScroll, { passive: true });
+      const scrollTarget: EventTarget = this.scrollContainer ?? window;
+      scrollTarget.addEventListener("scroll", this.handleScroll, { passive: true });
       document.addEventListener("visibilitychange", this.handleVisibility);
     }
   }
 
   private handleScroll = (): void => {
-    this.scrollY = window.scrollY;
+    this.scrollY = this.scrollContainer
+      ? this.scrollContainer.scrollTop
+      : window.scrollY;
   };
 
   private handleResize = (): void => {
@@ -387,6 +400,35 @@ export class ParticleEngine {
 
     this.dispatchPendingToAvailableHeads(isTitleOrHero ? 0.36 : 0.16);
     this.ensureLoop();
+  }
+
+  /**
+   * Returns normalized intra-section completion progress `[0..1]` for the currently writing section,
+   * reflecting live writing-head throughput including Speed Up bursts.
+   */
+  public getActiveSectionWriteFraction(): {
+    sectionId: string;
+    fraction: number;
+  } | null {
+    const run = this.activeSectionRun;
+    if (!run) return null;
+    if (run.holdingAfterWrite) {
+      return { sectionId: run.sectionId, fraction: 1 };
+    }
+    const total = run.queue.length;
+    if (total <= 0) {
+      return { sectionId: run.sectionId, fraction: 1 };
+    }
+    let busyHeads = 0;
+    for (let i = 0; i < this.heads.length; i++) {
+      if (!this.heads[i].isDone()) busyHeads++;
+    }
+    const inFlight = Math.min(run.cursor, busyHeads);
+    const effectiveDone = Math.max(0, run.cursor - inFlight * 0.5);
+    return {
+      sectionId: run.sectionId,
+      fraction: clamp(effectiveDone / total, 0, 0.99),
+    };
   }
 
   /**
@@ -831,7 +873,8 @@ export class ParticleEngine {
     this.ctx.clearRect(0, 0, this.width, this.height);
     if (typeof window !== "undefined") {
       window.removeEventListener("resize", this.handleResize);
-      window.removeEventListener("scroll", this.handleScroll);
+      const scrollTarget: EventTarget = this.scrollContainer ?? window;
+      scrollTarget.removeEventListener("scroll", this.handleScroll);
       document.removeEventListener("visibilitychange", this.handleVisibility);
     }
   }
