@@ -26,21 +26,22 @@ export interface CosmicConvergenceCallbacks {
   onStarAJourneyStart?: () => void;
   onStarBAnswerStart?: () => void;
   onWeaveStart?: () => void;
+  onMidpointCheckpoint?: () => void;
   onRecognitionPause?: () => void;
   onBloomPeak?: () => void;
   onComplete: () => void;
 }
 
 /**
- * Coordinates the master GSAP choreography for The First Convergence (~16.2s post-touch):
+ * Coordinates the master GSAP choreography for The First Convergence (~18.00s post-touch):
  * - Ambient: Gentle wake-up + calm breathing orbital drift (waits indefinitely for first touch).
- * - Act I   (0.00 -> 1.55s): The Acknowledgement — universe responds, Orb illuminates, stars pause.
- * - Act II  (1.55 -> 4.65s): The First Journey — Star A sweeps independently along an upper arc.
- * - Act III (4.65 -> 7.75s): The Answer — Star B traces an asymmetrical answering arc below/left.
- * - Act IV  (7.75 -> 10.85s): The Weaving — trails illuminate, stars dance one tilted controlled orbit.
- * - Act V   (10.85 -> 12.85s): The Recognition — slow approach & hold; light surges down both trails.
- * - Act VI  (12.85 -> 14.85s): Something New Is Born — cores fuse into layered birth bloom.
- * - Act VII (14.85 -> 16.20s): Silence — inward drift, fade to single ivory point, hold, fade to black.
+ * - Act I   (0.00 -> 1.80s): The Acknowledgement — universe responds, Orb illuminates, stars pause.
+ * - Act II  (1.80 -> 5.00s): The First Journey — Star A sweeps independently along an upper arc.
+ * - Act III (5.00 -> 8.20s): The Answer — Star B traces an asymmetrical answering arc below/left.
+ * - Act IV  (8.20 -> 11.80s): The Weaving — trails illuminate, stars dance one tilted controlled orbit.
+ * - Act V   (11.80 -> 14.00s): The Recognition — slow approach & hold; light surges down both trails.
+ * - Act VI  (14.00 -> 16.20s): Something New Is Born — cores fuse into GPU stellar birth bloom.
+ * - Act VII (16.20 -> 18.00s): Silence — inward drift, fade to single ivory point, hold, fade to black.
  */
 export class CosmicTimeline {
   private wakeTween: gsap.core.Tween | null = null;
@@ -154,7 +155,10 @@ export class CosmicTimeline {
             current: 1,
             duration: 0.55,
             ease: "sine.inOut",
-            onStart: () => callbacks.onRecognitionPause?.(),
+            onStart: () => {
+              callbacks.onMidpointCheckpoint?.();
+              callbacks.onRecognitionPause?.();
+            },
           },
           1.15
         )
@@ -213,27 +217,28 @@ export class CosmicTimeline {
       return;
     }
 
-    const act1 = ANIMATION_TIMING.cosmicAct1AckMs / 1000; // 1.55s
-    const act2 = ANIMATION_TIMING.cosmicAct2JourneyMs / 1000; // 3.10s
-    const act3 = ANIMATION_TIMING.cosmicAct3AnswerMs / 1000; // 3.10s
-    const act4 = ANIMATION_TIMING.cosmicAct4WeavingMs / 1000; // 3.10s
-    const act5 = ANIMATION_TIMING.cosmicAct5RecognitionMs / 1000; // 2.00s
-    const act6 = ANIMATION_TIMING.cosmicAct6BirthMs / 1000; // 2.00s
-    const act7 = ANIMATION_TIMING.cosmicAct7SilenceMs / 1000; // 1.35s
-    const holdSec = ANIMATION_TIMING.cosmicPinpointHoldMs / 1000; // 0.27s
-    const fadeSec = ANIMATION_TIMING.cosmicFinalBlackFadeMs / 1000; // 0.30s
-    const collapseDur = Math.max(0.45, act7 - holdSec - fadeSec);
+    const act1 = ANIMATION_TIMING.cosmicAct1AckMs / 1000; // 1.80s
+    const act2 = ANIMATION_TIMING.cosmicAct2JourneyMs / 1000; // 3.20s
+    const act3 = ANIMATION_TIMING.cosmicAct3AnswerMs / 1000; // 3.20s
+    const act4 = ANIMATION_TIMING.cosmicAct4WeavingMs / 1000; // 3.60s
+    const act5 = ANIMATION_TIMING.cosmicAct5RecognitionMs / 1000; // 2.20s
+    const act6 = ANIMATION_TIMING.cosmicAct6BirthMs / 1000; // 2.20s
+    const act7 = ANIMATION_TIMING.cosmicAct7SilenceMs / 1000; // 1.80s
+    const holdSec = ANIMATION_TIMING.cosmicPinpointHoldMs / 1000; // 0.34s
+    const fadeSec = ANIMATION_TIMING.cosmicFinalBlackFadeMs / 1000; // 0.38s
+    const collapseDur = Math.max(0.55, act7 - holdSec - fadeSec);
 
-    const tAct2 = act1; // 1.55s
-    const tAct3 = tAct2 + act2; // 4.65s
-    const tAct4 = tAct3 + act3; // 7.75s
-    const tAct5 = tAct4 + act4; // 10.85s
-    const tAct6 = tAct5 + act5; // 12.85s
-    const tBloomPeak = tAct6 + 0.44; // 13.29s
-    const tAct7 = tAct6 + act6; // 14.85s
+    const tAct2 = act1; // 1.80s
+    const tAct3 = tAct2 + act2; // 5.00s
+    const tAct4 = tAct3 + act3; // 8.20s
+    const tAct5 = tAct4 + act4; // 11.80s
+    const tAct6 = tAct5 + act5; // 14.00s
+    const tBloomPeak = tAct6 + 0.48; // 14.48s
+    const tAct7 = tAct6 + act6; // 16.20s
+    const tMidpoint = (tAct2 + tAct7) * 0.5; // ~9.00s audio-unlock checkpoint
 
     // -------------------------------------------------------------------------
-    // ACT I — THE ACKNOWLEDGEMENT (0.00s -> 1.55s)
+    // ACT I — THE ACKNOWLEDGEMENT (0.00s -> 1.80s)
     // Universe absorbs touch, Orb warms from within, stars pause softly in stillness.
     // -------------------------------------------------------------------------
     tl.call(() => callbacks.onAckWave?.(), undefined, 0)
@@ -360,10 +365,11 @@ export class CosmicTimeline {
       );
 
     // -------------------------------------------------------------------------
-    // ACT IV — THE WEAVING (7.75s -> 10.85s)
+    // ACT IV — THE WEAVING (8.20s -> 11.80s)
     // Both paths cross, trails glow from behind, two separated stars orbit gently once.
     // -------------------------------------------------------------------------
     tl.call(() => callbacks.onWeaveStart?.(), undefined, tAct4)
+      .call(() => callbacks.onMidpointCheckpoint?.(), undefined, tMidpoint)
       .to(
         weaveRef,
         {
@@ -445,14 +451,14 @@ export class CosmicTimeline {
       );
 
     // -------------------------------------------------------------------------
-    // ACT VI — SOMETHING NEW IS BORN (12.85s -> 14.85s)
+    // ACT VI — SOMETHING NEW IS BORN (14.00s -> 16.20s)
     // Gentle inward draw + decisive concentrated flash + layered stellar birth bloom.
     // -------------------------------------------------------------------------
     tl.to(
       mergeRef,
       {
         current: 1,
-        duration: 0.44,
+        duration: 0.48,
         ease: "power2.in",
       },
       tAct6
@@ -461,7 +467,7 @@ export class CosmicTimeline {
         refs.convergeProgress,
         {
           current: 1,
-          duration: 0.44,
+          duration: 0.48,
           ease: "power2.in",
         },
         tAct6

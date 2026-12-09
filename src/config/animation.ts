@@ -1,16 +1,16 @@
 export const ANIMATION_TIMING = {
-  /** Scene 0 — The First Convergence: Seven-Act Celestial Ritual timings. */
+  /** Scene 0 — The First Convergence: 18s Seven-Act Celestial Ritual timings. */
   cosmicWakeMs: 2100,
   cosmicBreathCycleMs: 3600,
-  cosmicAct1AckMs: 1550,
-  cosmicAct2JourneyMs: 3100,
-  cosmicAct3AnswerMs: 3100,
-  cosmicAct4WeavingMs: 3100,
-  cosmicAct5RecognitionMs: 2000,
-  cosmicAct6BirthMs: 2000,
-  cosmicAct7SilenceMs: 1350,
-  cosmicPinpointHoldMs: 270,
-  cosmicFinalBlackFadeMs: 300,
+  cosmicAct1AckMs: 1800,
+  cosmicAct2JourneyMs: 3200,
+  cosmicAct3AnswerMs: 3200,
+  cosmicAct4WeavingMs: 3600,
+  cosmicAct5RecognitionMs: 2200,
+  cosmicAct6BirthMs: 2200,
+  cosmicAct7SilenceMs: 1800,
+  cosmicPinpointHoldMs: 340,
+  cosmicFinalBlackFadeMs: 380,
 
   /** Initial uninterrupted midnight-black pause before text begins. */
   initialBlackoutMs: 900,

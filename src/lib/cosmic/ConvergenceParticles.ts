@@ -1,3 +1,5 @@
+import { drawGlowSprite, type GlowTone } from "./glowSprites";
+
 const IDLE_TRAIL_CAPACITY = 44;
 const JOURNEY_CAPACITY = 240;
 const TRAJ_DUST_CAPACITY = 140;
@@ -54,6 +56,31 @@ function cubicBezier1D(p0: number, c1: number, c2: number, p1: number, t: number
 }
 
 /**
+ * LightTunnel-inspired asymmetric exponential traveling pulse.
+ * Crisp leading wavefront (`headDecay`) with a soft trailing luminous wake (`tailDecay`).
+ */
+function lightTunnelPulse(
+  u: number,
+  center: number,
+  headDecay = 0.055,
+  tailDecay = 0.16
+): number {
+  const lead = u - center;
+  if (lead < 0) {
+    return Math.exp(-Math.pow(-lead / headDecay, 2));
+  }
+  return Math.exp(-lead / tailDecay);
+}
+
+/**
+ * LightTunnel-inspired smooth depth curvature factor (`0.86 .. 1.18`) for 3D Z parallax.
+ */
+function bendDepthMod(progress: number, time: number, phaseOffset: number): number {
+  const wave = Math.sin(progress * Math.PI * 1.65 + time * 0.42 + phaseOffset);
+  return 1 + wave * 0.14;
+}
+
+/**
  * Orchestrates The First Convergence — The Weaving of Two Worlds across 7 Acts:
  * - Pre-touch Idle: Two unmistakable distant stars drifting gracefully with a whisper filament.
  * - Act I (Acknowledgement): Touch stillness beat; ambient cosmos & Orb respond.
@@ -94,6 +121,10 @@ export class ConvergenceParticles {
   private lastV = 0;
   private lastW = 0;
   private lastM = 0;
+
+  // Star B crossing Star A's wake triggers a gentle luminous shimmer response along Star A's trail
+  private trailACrossoverGlow = 0;
+  private crossoverPulseU = -1;
 
   // Short fading idle wake buffers (used before post-touch journeys begin)
   private idleAx = new Float32Array(IDLE_TRAIL_CAPACITY);
@@ -527,7 +558,8 @@ export class ConvergenceParticles {
   public stepAndRender(
     ctx: CanvasRenderingContext2D,
     dt: number,
-    state: ConvergenceTimelineState
+    state: ConvergenceTimelineState,
+    externalWebGLBirth = false
   ): void {
     const cx = this.width * 0.5;
     const cy = this.height * 0.5;
@@ -761,21 +793,52 @@ export class ConvergenceParticles {
       this.renderIdleTrail(ctx, "A", trailsVis * (1 - clamp01(u * 2.4)));
       this.renderIdleTrail(ctx, "B", trailsVis * (1 - clamp01(v * 2.4)));
 
-      // Render persistent Act II..V woven journeys with travelling recognition light pulse!
+      // Detect Star B approaching/crossing Star A's earlier illuminated trajectory
+      let crossoverHit = 0;
+      if (v > 0.12 && this.journeyACount >= 12) {
+        const threshold = Math.max(54, minDim * 0.16);
+        const step = Math.max(1, Math.floor(this.journeyACount / 18));
+        for (let k = 0; k < this.journeyACount; k += step) {
+          const d = Math.hypot(this.starBx - this.journeyAx[k], this.starBy - this.journeyAy[k]);
+          if (d < threshold) {
+            const hit = 1 - d / threshold;
+            if (hit > crossoverHit) {
+              crossoverHit = hit;
+              this.crossoverPulseU = k / Math.max(1, this.journeyACount - 1);
+            }
+          }
+        }
+      }
+      if (w > 0.04) {
+        crossoverHit = Math.max(crossoverHit, Math.min(0.95, w * 1.15));
+      }
+      if (crossoverHit > this.trailACrossoverGlow) {
+        this.trailACrossoverGlow = Math.min(1, lerp(this.trailACrossoverGlow, crossoverHit, Math.min(1, dt * 4.5)));
+      } else {
+        this.trailACrossoverGlow = Math.max(0, this.trailACrossoverGlow - dt * 0.45);
+      }
+
+      // Render persistent Act II..V woven journeys with LightTunnel asymmetric pulses + crossover shimmer
       const backGlow = clamp01(w * 0.85 + recog);
+      const bendModA = bendDepthMod(Math.max(u, w), this.simTime, 0);
+      const bendModB = bendDepthMod(Math.max(v, w), this.simTime, 1.35);
       this.renderPersistentJourney(
         ctx,
         "A",
         trailsVis,
         backGlow,
-        recog
+        recog,
+        this.trailACrossoverGlow,
+        bendModA
       );
       this.renderPersistentJourney(
         ctx,
         "B",
         trailsVis,
         backGlow * (v > 0.2 ? 1 : 0.65),
-        recog
+        recog,
+        this.trailACrossoverGlow * 0.45,
+        bendModB
       );
     }
 
@@ -817,18 +880,22 @@ export class ConvergenceParticles {
       fadeOutFinal;
 
     if (starCoreVis > 0.005) {
+      const depthZ_A = 1 + Math.sin(u * Math.PI * 1.4 + w * Math.PI * 2.1) * 0.09;
+      const depthZ_B = 1 - Math.sin(v * Math.PI * 1.4 + w * Math.PI * 2.1) * 0.09;
       const scaleA =
-        1 +
-        clamp01(u * 0.4) * 0.18 +
-        w * 0.18 +
-        recog * 0.16 +
-        m * 0.55;
+        (1 +
+          clamp01(u * 0.4) * 0.18 +
+          w * 0.18 +
+          recog * 0.16 +
+          m * 0.55) *
+        depthZ_A;
       const scaleB =
-        1 +
-        clamp01(v * 0.6) * 0.22 +
-        w * 0.18 +
-        recog * 0.16 +
-        m * 0.55;
+        (1 +
+          clamp01(v * 0.6) * 0.22 +
+          w * 0.18 +
+          recog * 0.16 +
+          m * 0.55) *
+        depthZ_B;
 
       // Star A: Warm ivory core with subtle champagne aura
       this.renderProtagonistStar(
@@ -863,21 +930,22 @@ export class ConvergenceParticles {
         fadeOutFinal;
       if (meetFade > 0.01) {
         const sparkR = 16 + Math.sin(this.simTime * 3.5) * 2.5;
-        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, sparkR);
-        g.addColorStop(0, `rgba(255, 252, 248, ${meetFade * 0.95})`);
-        g.addColorStop(0.28, `rgba(245, 237, 228, ${meetFade * 0.65})`);
-        g.addColorStop(0.65, `rgba(232, 211, 180, ${meetFade * 0.2})`);
-        g.addColorStop(1, "rgba(232, 211, 180, 0)");
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(cx, cy, sparkR, 0, Math.PI * 2);
-        ctx.fill();
+        drawGlowSprite(ctx, "pinpoint", cx, cy, sparkR, meetFade * 0.95);
       }
     }
 
-    // 9. Act VI 5-Layer Stellar Birth Bloom -> Act VII Inward Contraction
+    // 9. Act VI Stellar Birth Diffraction Needles + Whisper Wave (plus fallback layers when WebGL2 unavailable)
     if (this.bloomSpawned) {
-      this.renderStellarBloomAndCollapse(ctx, dt, cx, cy, minDim, state, fadeOutFinal);
+      this.renderStellarBloomAndCollapse(
+        ctx,
+        dt,
+        cx,
+        cy,
+        minDim,
+        state,
+        fadeOutFinal,
+        externalWebGLBirth
+      );
     }
 
     // 10. Act VII Final Solitary Warm-Ivory Point resting briefly in stillness -> black
@@ -886,14 +954,10 @@ export class ConvergenceParticles {
       const alpha = pointBuild * fadeOutFinal;
       if (alpha > 0.004) {
         const radius = lerp(11, 2.2, state.collapseProgress);
-        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius * 4.6);
-        grad.addColorStop(0, `rgba(255, 252, 248, ${alpha})`);
-        grad.addColorStop(0.24, `rgba(245, 237, 228, ${alpha * 0.72})`);
-        grad.addColorStop(0.58, `rgba(232, 211, 180, ${alpha * 0.22})`);
-        grad.addColorStop(1, "rgba(232, 211, 180, 0)");
-        ctx.fillStyle = grad;
+        drawGlowSprite(ctx, "pinpoint", cx, cy, radius * 4.6, alpha);
+        ctx.fillStyle = `rgba(255, 253, 250, ${Math.min(1, alpha)})`;
         ctx.beginPath();
-        ctx.arc(cx, cy, radius * 4.6, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(1.1, radius * 0.85), 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -975,7 +1039,7 @@ export class ConvergenceParticles {
     traceFilament();
     ctx.stroke();
 
-    // Travelling whisper light glints along the continuous thread
+    // Travelling whisper light glints along the continuous thread (LightTunnel asymmetric profile)
     if (vis > 0.04) {
       const p1 = Math.floor(packetU1 * (FILAMENT_POINTS - 1));
       const p2 = Math.floor(packetU2 * (FILAMENT_POINTS - 1));
@@ -984,15 +1048,9 @@ export class ConvergenceParticles {
         const idx = packets[p];
         const px = this.filX[idx];
         const py = this.filY[idx];
-        const pAlpha = (0.28 + awakeLevel * 0.36) * vis;
-        const pg = ctx.createRadialGradient(px, py, 0, px, py, 6);
-        pg.addColorStop(0, `rgba(255, 250, 244, ${pAlpha})`);
-        pg.addColorStop(0.5, `rgba(232, 211, 180, ${pAlpha * 0.35})`);
-        pg.addColorStop(1, "rgba(232, 211, 180, 0)");
-        ctx.fillStyle = pg;
-        ctx.beginPath();
-        ctx.arc(px, py, 6, 0, Math.PI * 2);
-        ctx.fill();
+        const pulse = lightTunnelPulse(p === 0 ? packetU1 : packetU2, p === 0 ? packetU1 : packetU2, 0.06, 0.18);
+        const pAlpha = (0.28 + awakeLevel * 0.36) * vis * pulse;
+        drawGlowSprite(ctx, "ivory", px, py, 6.8, pAlpha);
       }
     }
 
@@ -1047,7 +1105,9 @@ export class ConvergenceParticles {
     star: "A" | "B",
     vis: number,
     backGlow: number,
-    recognitionPulse: number
+    recognitionPulse: number,
+    crossoverGlow = 0,
+    bendMod = 1
   ): void {
     const xs = star === "A" ? this.journeyAx : this.journeyBx;
     const ys = star === "A" ? this.journeyAy : this.journeyBy;
@@ -1073,8 +1133,8 @@ export class ConvergenceParticles {
       ctx.lineTo(headX, headY);
     };
 
-    const haloAlpha = (0.16 + backGlow * 0.14 + recognitionPulse * 0.16) * vis;
-    const coreAlpha = (0.42 + backGlow * 0.24 + recognitionPulse * 0.28) * vis;
+    const haloAlpha = (0.16 + backGlow * 0.14 + recognitionPulse * 0.16 + crossoverGlow * 0.14) * vis;
+    const coreAlpha = (0.42 + backGlow * 0.24 + recognitionPulse * 0.28 + crossoverGlow * 0.18) * vis;
 
     const haloGrad = ctx.createLinearGradient(tailX, tailY, headX, headY);
     haloGrad.addColorStop(0, `rgba(${haloRgb}, ${haloAlpha * 0.12})`);
@@ -1090,34 +1150,32 @@ export class ConvergenceParticles {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Atmospheric trail veil (controlled thickness — delicate silk ribbon, not metallic tube)
+    // Atmospheric trail veil modulated smoothly by LightTunnel 3D depth curve
     ctx.strokeStyle = haloGrad;
-    ctx.lineWidth = 2.8 + backGlow * 0.8 + recognitionPulse * 0.9;
+    ctx.lineWidth = (2.8 + backGlow * 0.8 + recognitionPulse * 0.9 + crossoverGlow * 0.65) * bendMod;
     tracePath();
     ctx.stroke();
 
     // Inner bright starlight core spine
     ctx.strokeStyle = coreGrad;
-    ctx.lineWidth = 0.95 + backGlow * 0.35 + recognitionPulse * 0.45;
+    ctx.lineWidth = (0.95 + backGlow * 0.35 + recognitionPulse * 0.45 + crossoverGlow * 0.25) * bendMod;
     tracePath();
     ctx.stroke();
 
-    // Travelling subtle weaving glint during Act IV
-    if (backGlow > 0.08 && recognitionPulse < 0.2 && count >= 8) {
-      const glintU = ((this.simTime * (star === "A" ? 0.38 : 0.33) + (star === "A" ? 0 : 0.45)) % 1);
+    // Travelling subtle LightTunnel-inspired glint during Act III crossover & Act IV weave
+    if ((backGlow > 0.06 || crossoverGlow > 0.08) && recognitionPulse < 0.25 && count >= 8) {
+      const glintU = ((this.simTime * (star === "A" ? 0.36 : 0.29) + (star === "A" ? 0 : 0.45)) % 1);
       const gi = Math.min(count - 1, Math.floor(glintU * (count - 1)));
       const gx = xs[gi];
       const gy = ys[gi];
-      const gAlpha = (1 - recognitionPulse * 4) * Math.min(1, backGlow) * 0.62 * vis;
+      const asym = lightTunnelPulse(gi / Math.max(1, count - 1), glintU, 0.045, 0.15);
+      const gAlpha = (1 - recognitionPulse * 3.5) * Math.max(backGlow, crossoverGlow * 0.85) * 0.68 * asym * vis;
       if (gAlpha > 0.01) {
-        const gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, 7.5);
-        gg.addColorStop(0, `rgba(255, 251, 245, ${gAlpha})`);
-        gg.addColorStop(0.45, `rgba(${coreRgb}, ${gAlpha * 0.4})`);
-        gg.addColorStop(1, `rgba(${coreRgb}, 0)`);
-        ctx.fillStyle = gg;
-        ctx.beginPath();
-        ctx.arc(gx, gy, 7.5, 0, Math.PI * 2);
-        ctx.fill();
+        drawGlowSprite(ctx, star === "A" ? "ivory" : "champagne", gx, gy, 8.2, gAlpha);
+      }
+      if (star === "A" && crossoverGlow > 0.1 && this.crossoverPulseU >= 0) {
+        const ci = Math.min(count - 1, Math.floor(this.crossoverPulseU * (count - 1)));
+        drawGlowSprite(ctx, "champagne", xs[ci], ys[ci], 11.5, crossoverGlow * 0.48 * vis);
       }
     }
 
@@ -1156,14 +1214,7 @@ export class ConvergenceParticles {
         // Crisp luminous surge head moving into the meeting point
         const px = xs[Math.min(count - 1, centerIdx)];
         const py = ys[Math.min(count - 1, centerIdx)];
-        const pg = ctx.createRadialGradient(px, py, 0, px, py, 10);
-        pg.addColorStop(0, `rgba(255, 253, 248, ${pulseFade * 0.95 * vis})`);
-        pg.addColorStop(0.38, `rgba(${coreRgb}, ${pulseFade * 0.5 * vis})`);
-        pg.addColorStop(1, `rgba(${coreRgb}, 0)`);
-        ctx.fillStyle = pg;
-        ctx.beginPath();
-        ctx.arc(px, py, 10, 0, Math.PI * 2);
-        ctx.fill();
+        drawGlowSprite(ctx, "pinpoint", px, py, 10.5, pulseFade * 0.95 * vis);
       }
     }
 
@@ -1181,16 +1232,8 @@ export class ConvergenceParticles {
     rayAngle: number
   ): void {
     const outerRadius = 38 * scale;
-    const outer = ctx.createRadialGradient(x, y, 0, x, y, outerRadius);
-    outer.addColorStop(0, `rgba(255, 251, 246, ${Math.min(1, 0.98 * vis)})`);
-    outer.addColorStop(0.11, `rgba(${coreRgb}, ${Math.min(1, 0.72 * vis)})`);
-    outer.addColorStop(0.32, `rgba(${haloRgb}, ${Math.min(1, 0.25 * vis)})`);
-    outer.addColorStop(0.64, `rgba(${haloRgb}, ${Math.min(1, 0.07 * vis)})`);
-    outer.addColorStop(1, `rgba(${haloRgb}, 0)`);
-    ctx.fillStyle = outer;
-    ctx.beginPath();
-    ctx.arc(x, y, outerRadius, 0, Math.PI * 2);
-    ctx.fill();
+    const tone: GlowTone = coreRgb === "245, 237, 228" ? "ivory" : "rose";
+    drawGlowSprite(ctx, tone, x, y, outerRadius, Math.min(1, vis));
 
     // Slender optical 4-point star diffraction flares
     ctx.save();
@@ -1236,40 +1279,25 @@ export class ConvergenceParticles {
     cy: number,
     minDim: number,
     state: ConvergenceTimelineState,
-    fadeOutFinal: number
+    fadeOutFinal: number,
+    externalWebGLBirth = false
   ): void {
     const collapse = clamp01(state.collapseProgress);
     const bloom = clamp01(state.bloomIntensity);
 
     if (bloom > 0.01 && collapse < 0.94) {
       const a = bloom * (1 - collapse * 0.86) * fadeOutFinal;
+      const coronaR = minDim * (0.09 + bloom * 0.14) * (1 - collapse * 0.74);
 
-      // Layer 4: Restrained rose-crimson outer atmospheric halo (keeps space midnight dark)
-      const outerHaloR = minDim * (0.2 + bloom * 0.24) * (1 - collapse * 0.72);
       if (a > 0.005) {
-        const haloGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, outerHaloR);
-        haloGrad.addColorStop(0, `rgba(232, 211, 180, ${a * 0.22})`);
-        haloGrad.addColorStop(0.45, `rgba(178, 31, 59, ${a * 0.16})`);
-        haloGrad.addColorStop(0.78, `rgba(178, 31, 59, ${a * 0.05})`);
-        haloGrad.addColorStop(1, "rgba(178, 31, 59, 0)");
-        ctx.fillStyle = haloGrad;
-        ctx.beginPath();
-        ctx.arc(cx, cy, outerHaloR, 0, Math.PI * 2);
-        ctx.fill();
+        // Fallback radial halos drawn only when WebGL2 StellarBirthRenderer is inactive
+        if (!externalWebGLBirth) {
+          const outerHaloR = minDim * (0.2 + bloom * 0.24) * (1 - collapse * 0.72);
+          drawGlowSprite(ctx, "rose", cx, cy, outerHaloR, a * 0.42);
+          drawGlowSprite(ctx, "champagne", cx, cy, coronaR, a * 0.92);
+        }
 
-        // Layer 2: Compact luminous champagne corona (clearly layered inside the rose rim)
-        const coronaR = minDim * (0.09 + bloom * 0.14) * (1 - collapse * 0.74);
-        const coronaGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coronaR);
-        coronaGrad.addColorStop(0, `rgba(255, 253, 248, ${Math.min(1, a * 0.96)})`);
-        coronaGrad.addColorStop(0.28, `rgba(245, 237, 228, ${a * 0.76})`);
-        coronaGrad.addColorStop(0.62, `rgba(232, 211, 180, ${a * 0.34})`);
-        coronaGrad.addColorStop(1, "rgba(232, 211, 180, 0)");
-        ctx.fillStyle = coronaGrad;
-        ctx.beginPath();
-        ctx.arc(cx, cy, coronaR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Delicate 4-ray diffraction needles tapering inside corona
+        // Delicate 4-ray optical diffraction needles extend cleanly on the full viewport canvas
         const flareLen = coronaR * 1.48;
         ctx.save();
         ctx.translate(cx, cy);
@@ -1295,7 +1323,7 @@ export class ConvergenceParticles {
         }
         ctx.restore();
 
-        // Layer 1: Sharp recognizable warm-white newborn star core
+        // Sharp recognizable newborn star pinpoint core
         ctx.fillStyle = `rgba(255, 253, 250, ${Math.min(1, a * 1.05)})`;
         ctx.beginPath();
         ctx.arc(cx, cy, lerp(3.5, 6.2, bloom) * (1 - collapse * 0.55), 0, Math.PI * 2);
@@ -1327,48 +1355,32 @@ export class ConvergenceParticles {
       }
     }
 
-    // Layer 3: Individual fine champagne, ivory & rose stardust motes -> drift back inward in Act VII
-    const count = this.reducedMotion ? 28 : BLOOM_SCATTER_CAPACITY;
-    for (let i = 0; i < count; i++) {
-      if (collapse <= 0.05) {
-        const drag = Math.exp(-1.6 * dt);
-        this.bloomVx[i] *= drag;
-        this.bloomVy[i] *= drag;
-        this.bloomX[i] += this.bloomVx[i] * dt;
-        this.bloomY[i] += this.bloomVy[i] * dt;
-      } else {
-        const pull = (2.4 + collapse * 5.8) * dt;
-        this.bloomX[i] = lerp(this.bloomX[i], cx, Math.min(1, pull));
-        this.bloomY[i] = lerp(this.bloomY[i], cy, Math.min(1, pull));
+    // Layer 3: Individual fine champagne, ivory & rose stardust motes (only when WebGL2 GPU birth unavailable)
+    if (!externalWebGLBirth) {
+      const count = this.reducedMotion ? 28 : BLOOM_SCATTER_CAPACITY;
+      for (let i = 0; i < count; i++) {
+        if (collapse <= 0.05) {
+          const drag = Math.exp(-1.6 * dt);
+          this.bloomVx[i] *= drag;
+          this.bloomVy[i] *= drag;
+          this.bloomX[i] += this.bloomVx[i] * dt;
+          this.bloomY[i] += this.bloomVy[i] * dt;
+        } else {
+          const pull = (2.4 + collapse * 5.8) * dt;
+          this.bloomX[i] = lerp(this.bloomX[i], cx, Math.min(1, pull));
+          this.bloomY[i] = lerp(this.bloomY[i], cy, Math.min(1, pull));
+        }
+
+        const particleVis = (1 - Math.pow(collapse, 1.45)) * fadeOutFinal;
+        const alpha = (0.82 - bloom * 0.12) * particleVis;
+        if (alpha <= 0.008) continue;
+
+        const r = Math.max(0.28, this.bloomSize[i] * 0.6 * (1 - collapse * 0.6));
+        const haloR = r * 2.4;
+        const tone: GlowTone =
+          this.bloomTone[i] === 0 ? "ivory" : this.bloomTone[i] === 1 ? "champagne" : "rose";
+        drawGlowSprite(ctx, tone, this.bloomX[i], this.bloomY[i], haloR, alpha);
       }
-
-      const particleVis = (1 - Math.pow(collapse, 1.45)) * fadeOutFinal;
-      const alpha = (0.82 - bloom * 0.12) * particleVis;
-      if (alpha <= 0.008) continue;
-
-      const r = Math.max(0.28, this.bloomSize[i] * 0.6 * (1 - collapse * 0.6));
-      const haloR = r * 2.2;
-      const toneRgb =
-        this.bloomTone[i] === 0
-          ? "245, 237, 228"
-          : this.bloomTone[i] === 1
-            ? "232, 211, 180"
-            : "216, 138, 155";
-      const glow = ctx.createRadialGradient(
-        this.bloomX[i],
-        this.bloomY[i],
-        0,
-        this.bloomX[i],
-        this.bloomY[i],
-        haloR
-      );
-      glow.addColorStop(0, `rgba(255, 252, 248, ${alpha})`);
-      glow.addColorStop(0.35, `rgba(${toneRgb}, ${alpha * 0.42})`);
-      glow.addColorStop(1, `rgba(${toneRgb}, 0)`);
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(this.bloomX[i], this.bloomY[i], haloR, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
 
@@ -1416,15 +1428,7 @@ export class ConvergenceParticles {
       (0.5 + 0.25 * state.breath + ack * 0.22 + state.bloomIntensity * 0.7) *
       (1 - state.pinpointFade);
     if (coreVis > 0.005) {
-      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreScale);
-      g.addColorStop(0, `rgba(245, 237, 228, ${Math.min(1, coreVis * 0.72)})`);
-      g.addColorStop(0.4, `rgba(232, 211, 180, ${Math.min(1, coreVis * 0.32)})`);
-      g.addColorStop(0.78, `rgba(178, 31, 59, ${Math.min(1, coreVis * 0.1)})`);
-      g.addColorStop(1, "rgba(5, 5, 5, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, coreScale, 0, Math.PI * 2);
-      ctx.fill();
+      drawGlowSprite(ctx, "pinpoint", cx, cy, coreScale, Math.min(1, coreVis * 0.78));
     }
   }
 
@@ -1438,6 +1442,8 @@ export class ConvergenceParticles {
     this.lastV = 0;
     this.lastW = 0;
     this.lastM = 0;
+    this.trailACrossoverGlow = 0;
+    this.crossoverPulseU = -1;
     this.idleACount = 0;
     this.idleAHead = 0;
     this.idleBCount = 0;
