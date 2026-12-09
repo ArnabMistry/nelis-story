@@ -19,6 +19,7 @@ export interface GestureDiagnosticsContext {
   pointerType: string;
   triggerSource: TriggerSource;
   isTrusted: boolean;
+  isPrimary?: boolean;
   mockTouchStep?: "1/2" | "2/2";
   clientX?: number;
   clientY?: number;
@@ -305,6 +306,7 @@ export class TypingAudioEngine {
     | null;
 
   private audioCtx: AudioContextLike | null = null;
+  private contextIdentity = 0;
   private masterGain: GainNodeLike | null = null;
   private silentPrimeDone = false;
 
@@ -312,7 +314,9 @@ export class TypingAudioEngine {
   private resumePromise: Promise<void> | null = null;
   private resumeStartedAtMs = 0;
   private resumeFromTrusted = false;
+  private lastResumeEventType = "";
   private nextRequestId = 1;
+  private rawTypingFetchStatus: "idle" | "pending" | "ok" | "error" = "idle";
 
   // Bounded pending playback requests preserved while context wakes from suspended
   private pendingTypingRequest: {
@@ -533,23 +537,63 @@ export class TypingAudioEngine {
     return this.masterGain ? this.masterGain.gain.value : null;
   }
 
+  public getDiagnosticSnapshot(): Record<string, unknown> {
+    return {
+      contextIdentity: this.contextIdentity,
+      contextState: this.getContextState(),
+      currentTime: this.audioCtx?.currentTime ?? 0,
+      unlocked: this.unlocked,
+      isAudioUnlocked: this.isAudioUnlocked(),
+      soundEnabled: this.enabled,
+      isMuted: !this.enabled,
+      masterGainValue: this.getMasterGainValue(),
+      lastResumeEventType: this.lastResumeEventType,
+      assetFetchStatus: this.rawTypingFetchStatus,
+      assetDecoded: Boolean(this.decodedBuffer),
+    };
+  }
+
+  public logLifecycleCheckpoint(checkpoint: string): void {
+    this.emitDiag({
+      requestId: this.nextRequestId++,
+      assetName: "lifecycle",
+      triggerSource: "lifecycle",
+      isTrusted: false,
+      outcome: "lifecycle",
+      contextStateBefore: this.getContextState(),
+      contextStateAfter: this.getContextState(),
+      resumeCalled: false,
+      bufferDecoded: Boolean(this.decodedBuffer),
+      freshSourceCreated: false,
+      sourceStarted: false,
+      individualGain: null,
+      masterGain: this.getMasterGainValue(),
+      lifecycleEvent: checkpoint,
+      detail: this.getDiagnosticSnapshot(),
+    });
+  }
+
   /** Preloads both SFX assets cleanly; clears failed fetch promises so later retries succeed. */
   public preload(): void {
     if (this.disposed) return;
 
     if (this.fetchFn) {
       if (!this.rawFetchPromise) {
+        this.rawTypingFetchStatus = "pending";
         const fetchTask = this.fetchFn(this.src)
           .then((res) => {
             if (!res.ok) {
+              this.rawTypingFetchStatus = "error";
               if (this.rawFetchPromise === fetchTask) {
                 this.rawFetchPromise = null;
               }
               return null;
             }
+            this.rawTypingFetchStatus = "ok";
             return res.arrayBuffer();
           })
           .catch(() => {
+            this.rawTypingFetchStatus = "error";
             if (this.rawFetchPromise === fetchTask) {
               this.rawFetchPromise = null;
             }
@@ -700,6 +744,7 @@ export class TypingAudioEngine {
         return false;
       }
       this.audioCtx = created;
+      this.contextIdentity += 1;
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.setValueAtTime(
         this.enabled ? 1 : 0,
@@ -715,8 +760,9 @@ export class TypingAudioEngine {
   }
 
   /**
-   * Fires a genuinely silent 1-sample buffer prime inside a gesture stack.
-   * Marks `silentPrimeDone` ONLY if context actually reached running or priming succeeded on trusted gesture.
+   * Fires a genuinely silent 1-sample digital-zero PCM prime inside a gesture stack.
+   * Uses gain=1.0 on a zeroed sample buffer so WebKit/Chromium do not elide the node graph
+   * while producing literally 0.0 audio output.
    */
   private triggerSilentPrimeSync(
     ctx: AudioContextLike,
@@ -735,14 +781,14 @@ export class TypingAudioEngine {
       primeBuffer.getChannelData(0)[0] = 0;
       const src = ctx.createBufferSource();
       src.buffer = primeBuffer;
-      const zeroGain = ctx.createGain();
-      zeroGain.gain.setValueAtTime(0, ctx.currentTime);
-      src.connect(zeroGain);
-      zeroGain.connect(this.masterGain);
+      const unityPass = ctx.createGain();
+      unityPass.gain.setValueAtTime(1, ctx.currentTime);
+      src.connect(unityPass);
+      unityPass.connect(this.masterGain);
       src.onended = () => {
         try {
           src.disconnect();
-          zeroGain.disconnect();
+          unityPass.disconnect();
         } catch {
           // Ignore disconnect errors
         }
@@ -846,14 +892,28 @@ export class TypingAudioEngine {
       }
     }
 
-    // Clear stalled resume OR supersede an earlier untrusted mock resume when a real trusted gesture arrives
+    // Clear stalled resume OR supersede an earlier untrusted mock resume when a real trusted gesture arrives.
+    // Crucially: on mobile browsers where pointerdown does not unlock user activation, allow a follow-up
+    // release/activation phase (pointerup / touchend / click / keydown) from the SAME tap to retry resume()
+    // synchronously without waiting 700ms.
+    const eventType = meta.eventType ?? "";
+    const isReleaseActivation =
+      eventType === "pointerup" ||
+      eventType === "touchend" ||
+      eventType === "click" ||
+      eventType === "keydown";
     const isStaleResume =
       this.resumePromise !== null &&
       performance.now() - this.resumeStartedAtMs > RESUME_STUCK_TIMEOUT_MS;
     const supersededByTrusted =
       this.resumePromise !== null && isTrusted && !this.resumeFromTrusted;
+    const followUpPhaseRetry =
+      this.resumePromise !== null &&
+      isTrusted &&
+      isReleaseActivation &&
+      this.lastResumeEventType !== eventType;
 
-    if (isStaleResume || supersededByTrusted) {
+    if (isStaleResume || supersededByTrusted || followUpPhaseRetry) {
       this.resumePromise = null;
     }
 
@@ -880,6 +940,17 @@ export class TypingAudioEngine {
         masterGain: this.getMasterGainValue(),
         mockTouchStep: meta.mockTouchStep,
         detail: {
+          interactionReceived: true,
+          eventType,
+          pointerType: meta.pointerType,
+          isPrimary: meta.isPrimary ?? true,
+          contextIdentity: this.contextIdentity,
+          resumeCalledSynchronously: false,
+          resumePromiseResolved: true,
+          soundEnabled: this.enabled,
+          isMuted: !this.enabled,
+          masterGainValue: this.getMasterGainValue(),
+          currentTime: ctx.currentTime,
           coordinates:
             meta.clientX !== undefined && meta.clientY !== undefined
               ? { x: meta.clientX, y: meta.clientY }
@@ -894,6 +965,7 @@ export class TypingAudioEngine {
     if (!this.resumePromise) {
       this.resumeStartedAtMs = performance.now();
       this.resumeFromTrusted = isTrusted;
+      this.lastResumeEventType = eventType;
       resumeCalledNow = true;
       try {
         const currentAttempt = ctx
@@ -932,6 +1004,19 @@ export class TypingAudioEngine {
               individualGain: null,
               masterGain: this.getMasterGainValue(),
               mockTouchStep: meta.mockTouchStep,
+              detail: {
+                interactionReceived: true,
+                eventType,
+                pointerType: meta.pointerType,
+                isPrimary: meta.isPrimary ?? true,
+                contextIdentity: this.contextIdentity,
+                resumeCalledSynchronously: true,
+                resumePromiseResolved: true,
+                soundEnabled: this.enabled,
+                isMuted: !this.enabled,
+                masterGainValue: this.getMasterGainValue(),
+                currentTime: ctx.currentTime,
+              },
             });
           })
           .catch(() => {
@@ -955,6 +1040,17 @@ export class TypingAudioEngine {
               individualGain: null,
               masterGain: this.getMasterGainValue(),
               mockTouchStep: meta.mockTouchStep,
+              detail: {
+                interactionReceived: true,
+                eventType,
+                pointerType: meta.pointerType,
+                contextIdentity: this.contextIdentity,
+                resumeCalledSynchronously: true,
+                resumePromiseResolved: false,
+                soundEnabled: this.enabled,
+                isMuted: !this.enabled,
+                masterGainValue: this.getMasterGainValue(),
+              },
             });
           });
         this.resumePromise = currentAttempt;
@@ -980,6 +1076,18 @@ export class TypingAudioEngine {
       individualGain: null,
       masterGain: this.getMasterGainValue(),
       mockTouchStep: meta.mockTouchStep,
+      detail: {
+        interactionReceived: true,
+        eventType,
+        pointerType: meta.pointerType,
+        isPrimary: meta.isPrimary ?? true,
+        contextIdentity: this.contextIdentity,
+        resumeCalledSynchronously: resumeCalledNow,
+        soundEnabled: this.enabled,
+        isMuted: !this.enabled,
+        masterGainValue: this.getMasterGainValue(),
+        currentTime: ctx.currentTime,
+      },
     });
 
     if (this.resumePromise) {
@@ -1255,6 +1363,17 @@ export class TypingAudioEngine {
         sourceStarted: false,
         individualGain: null,
         masterGain: this.getMasterGainValue(),
+        detail: {
+          typingPlaybackRequested: true,
+          assetFetchStatus: this.rawTypingFetchStatus,
+          assetDecoded: Boolean(buffer),
+          contextIdentity: this.contextIdentity,
+          contextStateAtPlayback: ctx?.state ?? "uninitialized",
+          sourceCreated: false,
+          sourceStartCalled: false,
+          sourceConnected: false,
+          sourceEnded: false,
+        },
       });
       return;
     }
@@ -1340,6 +1459,11 @@ export class TypingAudioEngine {
           individualGain: peakGain,
           masterGain: this.getMasterGainValue(),
           sourceLifecycle: "ended",
+          detail: {
+            sourceEnded: true,
+            contextIdentity: this.contextIdentity,
+            contextStateAtPlayback: ctx.state,
+          },
         });
       };
 
@@ -1360,7 +1484,19 @@ export class TypingAudioEngine {
         individualGain: peakGain,
         masterGain: this.getMasterGainValue(),
         sourceLifecycle: "started",
-        detail: { reason: detailReason },
+        detail: {
+          reason: detailReason,
+          typingPlaybackRequested: true,
+          assetFetchStatus: this.rawTypingFetchStatus,
+          assetDecoded: true,
+          contextIdentity: this.contextIdentity,
+          contextStateAtPlayback: ctx.state,
+          sourceCreated: true,
+          sourceStartCalled: true,
+          sourceConnected: true,
+          sourceEnded: false,
+          currentTime: ctx.currentTime,
+        },
       });
     } catch {
       // Never allow audio failures to interrupt storytelling
