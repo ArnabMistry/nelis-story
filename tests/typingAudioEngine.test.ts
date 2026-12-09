@@ -1123,3 +1123,112 @@ test("optimized SFX assets exist as valid compact MP3s in public/audio/sfx with 
     assert.notEqual(header, "RIFF", `${name} in public/audio/sfx must be MP3, not RIFF WAV`);
   }
 });
+
+test("follow-up pointerup/touchend/click phases retry ctx.resume() synchronously when pointerdown stays suspended, persisting through cosmic handoff to playKeyPress", async () => {
+  const mockCtx = new MockAudioContext(false);
+  const diag: AudioDiagnosticEntry[] = [];
+  let contextCount = 0;
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    diagnosticsEnabled: true,
+    onDiagnostic: (entry) => diag.push(entry),
+    audioContextFactory: () => {
+      contextCount++;
+      return mockCtx;
+    },
+    fetchImpl: createMockFetch(),
+  });
+
+  engine.preload();
+  await flushMicrotasks();
+
+  // Phase 1: pointerdown starts resume() synchronously (stays pending / suspended)
+  void engine.unlockSyncFromGesture({
+    eventId: 101,
+    triggerSource: "cosmic-prelude",
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: true,
+    isPrimary: true,
+  });
+  assert.equal(mockCtx.resumeCalls, 1);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  // Phase 2: pointerup arrives while first resume is still pending -> must NOT be skipped!
+  const unlockPromise = engine.unlockSyncFromGesture({
+    eventId: 102,
+    triggerSource: "cosmic-prelude",
+    eventType: "pointerup",
+    pointerType: "touch",
+    isTrusted: true,
+    isPrimary: true,
+  });
+  assert.equal(mockCtx.resumeCalls, 2);
+  mockCtx.resolveResume();
+  const unlocked = await unlockPromise;
+
+  assert.equal(unlocked, true);
+  assert.equal(contextCount, 1);
+  assert.equal(engine.isAudioUnlocked(), true);
+
+  const snap = engine.getDiagnosticSnapshot();
+  assert.equal(snap.contextIdentity, 1);
+  assert.equal(snap.lastResumeEventType, "pointerup");
+  assert.equal(snap.masterGainValue, 1);
+
+  engine.logLifecycleCheckpoint("cosmic-prelude:handoff");
+  engine.playKeyPress({ triggerSource: "typewriter" });
+  await flushMicrotasks();
+
+  const keyDiag = diag.find(
+    (d) => d.assetName === "typing-key.mp3" && d.outcome === "accepted" && d.sourceStarted
+  );
+  assert.ok(keyDiag, "expected accepted typing-key diagnostic after 18s cosmic handoff");
+  assert.equal(keyDiag.bufferDecoded, true);
+  assert.equal(keyDiag.freshSourceCreated, true);
+  assert.equal(keyDiag.sourceStarted, true);
+  assert.equal(keyDiag.masterGain, 1);
+  engine.dispose();
+});
+
+test("rejected resume on first trusted gesture leaves context locked and allows same-context retry recovery", async () => {
+  const mockCtx = new MockAudioContext(false);
+  let contextCount = 0;
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    audioContextFactory: () => {
+      contextCount++;
+      return mockCtx;
+    },
+    fetchImpl: createMockFetch(),
+  });
+
+  const firstAttempt = engine.unlockSyncFromGesture({
+    eventId: 201,
+    triggerSource: "cosmic-prelude",
+    eventType: "pointerdown",
+    pointerType: "touch",
+    isTrusted: true,
+    isPrimary: true,
+  });
+  mockCtx.rejectResume(new Error("NotAllowedError: gesture expired"));
+  assert.equal(await firstAttempt, false);
+  assert.equal(engine.isAudioUnlocked(), false);
+
+  const secondPromise = engine.unlockSyncFromGesture({
+    eventId: 202,
+    triggerSource: "cosmic-prelude",
+    eventType: "click",
+    pointerType: "mouse",
+    isTrusted: true,
+    isPrimary: true,
+  });
+  mockCtx.resolveResume();
+  const secondAttempt = await secondPromise;
+  assert.equal(secondAttempt, true);
+  assert.equal(engine.isAudioUnlocked(), true);
+  assert.equal(contextCount, 1);
+  engine.dispose();
+});

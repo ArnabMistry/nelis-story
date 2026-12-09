@@ -11,6 +11,12 @@ import {
   isValidPreludePointerActivation,
 } from "../src/lib/cosmic/preludeInput";
 import { TouchRipple } from "../src/lib/cosmic/TouchRipple";
+import { ANIMATION_TIMING } from "../src/config/animation";
+import { StellarBirthRenderer } from "../src/lib/cosmic/StellarBirthRenderer";
+import {
+  CosmicPerfMonitor,
+  computeCosmicBudget,
+} from "../src/lib/cosmic/cosmicBudget";
 import { MOCK_TOUCH_POINTER_IDS } from "../src/lib/interaction/useAutomaticMockTouches";
 
 function createCanvasCtxRecorder() {
@@ -380,4 +386,100 @@ test("CosmicTimeline keeps convergeProgress at 0 during idle until playConvergen
   assert.equal(refs.pinpointFade.current, 1);
 
   timeline.stop();
+});
+
+test("computeCosmicBudget enforces compact mobile pixel budget and desktop scaling without exceeding caps", () => {
+  const mobileBudget = computeCosmicBudget(390, 844, 3, false);
+  assert.equal(mobileBudget.isCompactMobile, true);
+  assert.equal(mobileBudget.galaxyLayers, 3);
+  assert.ok(mobileBudget.galaxyDpr <= 1.15);
+  assert.ok(mobileBudget.orbDpr <= 0.85);
+  assert.ok(mobileBudget.overlayDpr <= 1.5);
+  assert.equal(mobileBudget.birthParticleCount, 920);
+  assert.ok(mobileBudget.birthCanvasSizePx >= 260 && mobileBudget.birthCanvasSizePx <= 420);
+
+  const desktopBudget = computeCosmicBudget(1280, 800, 2, false);
+  assert.equal(desktopBudget.isCompactMobile, false);
+  assert.equal(desktopBudget.galaxyLayers, 4);
+  assert.equal(desktopBudget.birthParticleCount, 2100);
+
+  const reducedBudget = computeCosmicBudget(390, 844, 2, true);
+  assert.equal(reducedBudget.birthParticleCount, 220);
+});
+
+test("CosmicPerfMonitor tracks avg, p50, p95, low 1% FPS, long frames, and shader compile telemetry", () => {
+  const monitor = new CosmicPerfMonitor();
+  monitor.addShaderCompileMs(12.4);
+  monitor.addShaderCompileMs(6.1);
+
+  for (let i = 0; i < 40; i++) {
+    monitor.recordFrameMs(i === 10 ? 38.0 : i % 8 === 0 ? 19.5 : 16.0);
+  }
+
+  const budget = computeCosmicBudget(390, 844, 2, false);
+  const snap = monitor.getSnapshot(budget, 390, 844, 3);
+
+  assert.equal(snap.frameCount, 40);
+  assert.equal(snap.activeWebGLContexts, 3);
+  assert.equal(snap.longFramesOver16Ms, 6);
+  assert.equal(snap.longFramesOver33Ms, 1);
+  assert.ok(snap.p50Ms >= 15.9 && snap.p50Ms <= 16.5);
+  assert.ok(snap.p95Ms >= 19.4);
+  assert.ok(snap.low1PercentFps < snap.fps);
+  assert.ok(snap.shaderCompileMs >= 18.4 && snap.shaderCompileMs <= 18.6);
+});
+
+test("18-second CosmicTimeline configuration sums to 18000ms and fires onMidpointCheckpoint", async () => {
+  const totalMs =
+    ANIMATION_TIMING.cosmicAct1AckMs +
+    ANIMATION_TIMING.cosmicAct2JourneyMs +
+    ANIMATION_TIMING.cosmicAct3AnswerMs +
+    ANIMATION_TIMING.cosmicAct4WeavingMs +
+    ANIMATION_TIMING.cosmicAct5RecognitionMs +
+    ANIMATION_TIMING.cosmicAct6BirthMs +
+    ANIMATION_TIMING.cosmicAct7SilenceMs;
+  assert.equal(totalMs, 18000);
+
+  const timeline = new CosmicTimeline();
+  const refs = {
+    reveal: { current: 1 },
+    breath: { current: 0.5 },
+    threadAwakening: { current: 0 },
+    convergeProgress: { current: 0 },
+    ackProgress: { current: 0 },
+    starAProgress: { current: 0 },
+    starBProgress: { current: 0 },
+    weaveProgress: { current: 0 },
+    recognitionPulse: { current: 0 },
+    mergeProgress: { current: 0 },
+    bloom: { current: 0 },
+    collapse: { current: 0 },
+    pinpointFade: { current: 0 },
+    galaxyOpacityMul: { current: 1 },
+    orbOpacityMul: { current: 1 },
+    orbSizeMul: { current: 1 },
+  };
+
+  let midpointFired = false;
+  await new Promise<void>((resolve) => {
+    timeline.playConvergence(refs, true, {
+      onMidpointCheckpoint: () => {
+        midpointFired = true;
+      },
+      onComplete: () => resolve(),
+    });
+  });
+
+  assert.equal(midpointFired, true);
+  timeline.stop();
+});
+
+test("StellarBirthRenderer safely handles unavailable WebGL2 contexts without DOM errors", () => {
+  const renderer = new StellarBirthRenderer(null, 920, false);
+  assert.equal(renderer.isAvailable(), false);
+  renderer.resize(340, 340, 1.2);
+  renderer.triggerSpinBirth();
+  renderer.render(0.016, 0.9, 0.85, 0.2, 0);
+  renderer.reset();
+  renderer.dispose();
 });
