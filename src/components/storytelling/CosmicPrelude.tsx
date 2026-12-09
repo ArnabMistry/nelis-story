@@ -1,11 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import gsap from "gsap";
 import { Galaxy, type GalaxyHandle } from "@/components/cosmic/Galaxy";
 import { Orb, type OrbHandle } from "@/components/cosmic/Orb";
 import { ConvergenceParticles } from "@/lib/cosmic/ConvergenceParticles";
 import { CosmicTimeline } from "@/lib/cosmic/CosmicTimeline";
+import { StellarBirthRenderer } from "@/lib/cosmic/StellarBirthRenderer";
 import { TouchRipple } from "@/lib/cosmic/TouchRipple";
+import {
+  CosmicPerfMonitor,
+  computeCosmicBudget,
+  type CosmicRenderBudget,
+  type CosmicPerfSnapshot,
+} from "@/lib/cosmic/cosmicBudget";
 import {
   isValidPreludeKeyboardActivation,
   isValidPreludePointerActivation,
@@ -16,6 +24,7 @@ export interface PreludeGestureUnlockMeta {
   eventType: string;
   pointerType: string;
   isTrusted: boolean;
+  isPrimary?: boolean;
   clientX: number;
   clientY: number;
   targetElement: string;
@@ -23,9 +32,15 @@ export interface PreludeGestureUnlockMeta {
 
 interface CosmicPreludeProps {
   reducedMotion: boolean;
-  onTrustedUnlock?: (meta: PreludeGestureUnlockMeta) => void;
+  onTrustedUnlock?: (meta: PreludeGestureUnlockMeta) => Promise<boolean> | void;
+  isAudioUnlocked?: () => boolean;
+  onMidpointCheckpoint?: () => void;
   onComplete: () => void;
 }
+
+type CosmicPerfWindow = Window & {
+  __COSMIC_PERF__?: CosmicPerfSnapshot;
+};
 
 const COSMIC_STAR_COLORS: string[] = ["#F5EDE4", "#E8D3B4", "#B21F3B"];
 
@@ -40,14 +55,22 @@ const COSMIC_STAR_COLORS: string[] = ["#F5EDE4", "#E8D3B4", "#B21F3B"];
 export function CosmicPrelude({
   reducedMotion,
   onTrustedUnlock,
+  isAudioUnlocked,
+  onMidpointCheckpoint,
   onComplete,
 }: CosmicPreludeProps) {
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const birthCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const galaxyRef = useRef<GalaxyHandle | null>(null);
   const orbRef = useRef<OrbHandle | null>(null);
 
   const [webglFallback, setWebglFallback] = useState(false);
   const webglFallbackRef = useRef(false);
+  const [budget, setBudget] = useState<CosmicRenderBudget>(() =>
+    computeCosmicBudget(390, 844, 1, reducedMotion)
+  );
+  const budgetRef = useRef<CosmicRenderBudget>(budget);
+  const perfMonitorRef = useRef<CosmicPerfMonitor>(new CosmicPerfMonitor());
 
   // Timeline refs mutated at 60Hz by GSAP without triggering React re-renders
   const revealRef = useRef(0);
@@ -70,6 +93,7 @@ export function CosmicPrelude({
   const particlesRef = useRef<ConvergenceParticles | null>(null);
   const rippleRef = useRef<TouchRipple | null>(null);
   const timelineRef = useRef<CosmicTimeline | null>(null);
+  const stellarBirthRef = useRef<StellarBirthRenderer | null>(null);
   const activatedRef = useRef(false);
   const completedRef = useRef(false);
   const suppressClickUntilRef = useRef(0);
@@ -79,22 +103,63 @@ export function CosmicPrelude({
     onCompleteRef.current = onComplete;
   }, [onComplete]);
 
+  const onMidpointCheckpointRef = useRef(onMidpointCheckpoint);
+  useEffect(() => {
+    onMidpointCheckpointRef.current = onMidpointCheckpoint;
+  }, [onMidpointCheckpoint]);
+
+  const handleShaderCompiled = useCallback((durationMs: number) => {
+    perfMonitorRef.current.addShaderCompileMs(durationMs);
+  }, []);
+
   const handleContextUnavailable = useCallback(() => {
     webglFallbackRef.current = true;
     particlesRef.current?.setFallbackBackdrop(true);
     setWebglFallback(true);
   }, []);
 
-  // Coordinated RAF + GSAP lifecycle (paused when hidden, disposed completely on completion)
+  // Single unified GSAP ticker + WebGL2 StellarBirth lifecycle (paused cleanly when hidden)
   useEffect(() => {
     const canvas = overlayCanvasRef.current;
+    const birthCanvas = birthCanvasRef.current;
     const ctx = canvas?.getContext("2d");
-    const width = typeof window !== "undefined" ? window.innerWidth : 390;
-    const height = typeof window !== "undefined" ? window.innerHeight : 844;
+    const perfMonitor = perfMonitorRef.current;
+    const width = typeof window !== "undefined" ? Math.max(1, window.innerWidth) : 390;
+    const height = typeof window !== "undefined" ? Math.max(1, window.innerHeight) : 844;
+    const rawDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+
+    const initialBudget = computeCosmicBudget(width, height, rawDpr, reducedMotion);
+    budgetRef.current = initialBudget;
+    let disposed = false;
+
+    const syncBudgetState = (nextBudget: CosmicRenderBudget) => {
+      if (disposed) return;
+      setBudget((prev) =>
+        prev.galaxyDpr === nextBudget.galaxyDpr &&
+        prev.orbDpr === nextBudget.orbDpr &&
+        prev.overlayDpr === nextBudget.overlayDpr &&
+        prev.birthDpr === nextBudget.birthDpr &&
+        prev.galaxyLayers === nextBudget.galaxyLayers &&
+        prev.birthCanvasSizePx === nextBudget.birthCanvasSizePx
+          ? prev
+          : nextBudget
+      );
+    };
+    queueMicrotask(() => syncBudgetState(initialBudget));
 
     const particles = new ConvergenceParticles(width, height, reducedMotion);
     particles.setFallbackBackdrop(webglFallbackRef.current);
     particlesRef.current = particles;
+
+    const birthRenderer = new StellarBirthRenderer(
+      birthCanvas,
+      initialBudget.birthParticleCount,
+      reducedMotion
+    );
+    stellarBirthRef.current = birthRenderer;
+    if (birthRenderer.isAvailable()) {
+      perfMonitor.addShaderCompileMs(birthRenderer.getCompileDurationMs());
+    }
 
     const ripple = new TouchRipple();
     rippleRef.current = ripple;
@@ -102,17 +167,30 @@ export function CosmicPrelude({
     const timeline = new CosmicTimeline();
     timelineRef.current = timeline;
 
-    const resize = () => {
-      if (!canvas || !ctx) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const applyCanvasSizing = (syncState: boolean) => {
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const nextRawDpr = window.devicePixelRatio || 1;
+      const nextBudget = computeCosmicBudget(w, h, nextRawDpr, reducedMotion);
+      budgetRef.current = nextBudget;
+      if (syncState) {
+        syncBudgetState(nextBudget);
+      }
+
+      if (canvas && ctx) {
+        canvas.width = Math.round(w * nextBudget.overlayDpr);
+        canvas.height = Math.round(h * nextBudget.overlayDpr);
+        ctx.setTransform(nextBudget.overlayDpr, 0, 0, nextBudget.overlayDpr, 0, 0);
+      }
+      birthRenderer.resize(
+        nextBudget.birthCanvasSizePx,
+        nextBudget.birthCanvasSizePx,
+        nextBudget.birthDpr
+      );
       particles.resize(w, h);
     };
-    resize();
+    applyCanvasSizing(false);
+    const resize = () => applyCanvasSizing(true);
     window.addEventListener("resize", resize);
 
     timeline.startAmbient(
@@ -137,39 +215,41 @@ export function CosmicPrelude({
       reducedMotion
     );
 
-    let disposed = false;
-    let rafId = 0;
-    let lastNow = performance.now();
+    let lastPerfPublishMs = 0;
 
-    const frame = (now: number) => {
-      if (disposed || document.hidden) {
-        rafId = 0;
-        return;
-      }
+    const tick = (_time: number, deltaTimeMs: number) => {
+      if (disposed || document.hidden) return;
 
-      const dt = Math.min(0.12, Math.max(0.001, (now - lastNow) / 1000));
-      lastNow = now;
+      const deltaMs = deltaTimeMs > 0 && deltaTimeMs < 250 ? deltaTimeMs : 16.67;
+      perfMonitor.recordFrameMs(deltaMs);
+      const dt = Math.min(0.08, Math.max(0.001, deltaMs / 1000));
+      const birthAvailable = birthRenderer.isAvailable() && !webglFallbackRef.current;
 
       if (canvas && ctx) {
-        const viewW = window.innerWidth;
-        const viewH = window.innerHeight;
+        const viewW = Math.max(1, window.innerWidth);
+        const viewH = Math.max(1, window.innerHeight);
         ctx.clearRect(0, 0, viewW, viewH);
 
-        particles.stepAndRender(ctx, dt, {
-          reveal: revealRef.current,
-          breath: breathRef.current,
-          threadAwakening: threadAwakeningRef.current,
-          convergeProgress: convergeProgressRef.current,
-          ackProgress: ackProgressRef.current,
-          starAProgress: starAProgressRef.current,
-          starBProgress: starBProgressRef.current,
-          weaveProgress: weaveProgressRef.current,
-          recognitionPulse: recognitionPulseRef.current,
-          mergeProgress: mergeProgressRef.current,
-          bloomIntensity: bloomRef.current,
-          collapseProgress: collapseRef.current,
-          pinpointFade: pinpointFadeRef.current,
-        });
+        particles.stepAndRender(
+          ctx,
+          dt,
+          {
+            reveal: revealRef.current,
+            breath: breathRef.current,
+            threadAwakening: threadAwakeningRef.current,
+            convergeProgress: convergeProgressRef.current,
+            ackProgress: ackProgressRef.current,
+            starAProgress: starAProgressRef.current,
+            starBProgress: starBProgressRef.current,
+            weaveProgress: weaveProgressRef.current,
+            recognitionPulse: recognitionPulseRef.current,
+            mergeProgress: mergeProgressRef.current,
+            bloomIntensity: bloomRef.current,
+            collapseProgress: collapseRef.current,
+            pinpointFade: pinpointFadeRef.current,
+          },
+          birthAvailable
+        );
 
         const touchFade = Math.max(
           collapseRef.current,
@@ -178,36 +258,73 @@ export function CosmicPrelude({
         ripple.stepAndRender(ctx, dt, touchFade);
       }
 
-      rafId = window.requestAnimationFrame(frame);
-    };
+      if (birthAvailable) {
+        birthRenderer.render(
+          dt,
+          mergeProgressRef.current,
+          bloomRef.current,
+          collapseRef.current,
+          pinpointFadeRef.current
+        );
+      }
 
-    const ensureLoop = () => {
-      if (!disposed && !rafId && !document.hidden) {
-        lastNow = performance.now();
-        rafId = window.requestAnimationFrame(frame);
+      const nowMs = performance.now();
+      if (nowMs - lastPerfPublishMs >= 250 && typeof window !== "undefined") {
+        lastPerfPublishMs = nowMs;
+        const activeContexts = webglFallbackRef.current ? 0 : birthAvailable ? 3 : 2;
+        (window as CosmicPerfWindow).__COSMIC_PERF__ = perfMonitor.getSnapshot(
+          budgetRef.current,
+          window.innerWidth,
+          window.innerHeight,
+          activeContexts
+        );
       }
     };
 
     const handleVisibility = () => {
-      if (document.hidden && rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      } else if (!document.hidden) {
-        ensureLoop();
+      if (!document.hidden && typeof window !== "undefined") {
+        const viewW = Math.max(1, window.innerWidth);
+        const viewH = Math.max(1, window.innerHeight);
+        const activeContexts = webglFallbackRef.current
+          ? 0
+          : birthRenderer.isAvailable()
+            ? 3
+            : 2;
+        (window as CosmicPerfWindow).__COSMIC_PERF__ = perfMonitor.getSnapshot(
+          budgetRef.current,
+          viewW,
+          viewH,
+          activeContexts
+        );
       }
     };
 
     document.addEventListener("visibilitychange", handleVisibility);
-    ensureLoop();
+    gsap.ticker.add(tick);
 
     return () => {
       disposed = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      gsap.ticker.remove(tick);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("resize", resize);
+      if (typeof window !== "undefined") {
+        const activeContexts = webglFallbackRef.current
+          ? 0
+          : birthRenderer.isAvailable()
+            ? 3
+            : 2;
+        (window as CosmicPerfWindow).__COSMIC_PERF__ = perfMonitor.getSnapshot(
+          budgetRef.current,
+          window.innerWidth,
+          window.innerHeight,
+          activeContexts
+        );
+      }
       timeline.stop();
       ripple.reset();
       particles.reset();
+      birthRenderer.dispose();
+      stellarBirthRef.current = null;
       particlesRef.current = null;
       rippleRef.current = null;
       timelineRef.current = null;
@@ -225,7 +342,7 @@ export function CosmicPrelude({
       // 1. Act I exact touch-origin disturbance + universe reaction
       rippleRef.current?.trigger(clientX, clientY, viewW, viewH, reducedMotion);
 
-      // 2. Coordinated Seven-Act GSAP Ritual (~16.2s full motion)
+      // 2. Coordinated Seven-Act GSAP Ritual (18.00s full motion)
       timelineRef.current?.playConvergence(
         {
           reveal: revealRef,
@@ -254,9 +371,13 @@ export function CosmicPrelude({
           onWeaveStart: () => {
             galaxyRef.current?.triggerWarp(0.18);
           },
+          onMidpointCheckpoint: () => {
+            onMidpointCheckpointRef.current?.();
+          },
           onBloomPeak: () => {
             orbRef.current?.triggerPulse(0.75);
             galaxyRef.current?.triggerWarp(0.36);
+            stellarBirthRef.current?.triggerSpinBirth();
             particlesRef.current?.triggerConvergenceBloom();
           },
           onComplete: () => {
@@ -270,60 +391,134 @@ export function CosmicPrelude({
     [reducedMotion]
   );
 
-  const handlePointerDown = useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (activatedRef.current) return;
-      if (!isValidPreludePointerActivation(event)) return;
-
-      suppressClickUntilRef.current = performance.now() + 520;
-      const clientX = Math.round(event.clientX);
-      const clientY = Math.round(event.clientY);
-
+  const attemptSyncAudioUnlock = useCallback(
+    (
+      eventType: string,
+      pointerType: string,
+      isTrusted: boolean,
+      isPrimary: boolean,
+      clientX: number,
+      clientY: number
+    ) => {
+      if (!isTrusted || completedRef.current) return;
+      if (activatedRef.current && isAudioUnlocked?.()) return;
       onTrustedUnlock?.({
         triggerSource: "cosmic-prelude",
-        eventType: event.type,
-        pointerType: event.pointerType || "touch",
-        isTrusted: event.isTrusted,
+        eventType,
+        pointerType,
+        isTrusted,
+        isPrimary,
         clientX,
         clientY,
         targetElement: "button[data-cosmic-prelude]",
       });
+    },
+    [isAudioUnlocked, onTrustedUnlock]
+  );
 
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!isValidPreludePointerActivation(event)) return;
+
+      const clientX = Math.round(event.clientX);
+      const clientY = Math.round(event.clientY);
+
+      // Invoke audio unlock synchronously BEFORE starting any GSAP timeline or visual work
+      attemptSyncAudioUnlock(
+        event.type,
+        event.pointerType || "touch",
+        event.isTrusted,
+        event.isPrimary,
+        clientX,
+        clientY
+      );
+
+      if (activatedRef.current) return;
+      suppressClickUntilRef.current = performance.now() + 520;
       startConvergenceAt(clientX, clientY);
     },
-    [onTrustedUnlock, startConvergenceAt]
+    [attemptSyncAudioUnlock, startConvergenceAt]
+  );
+
+  const handlePointerUp = useCallback(
+    (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (!isValidPreludePointerActivation(event)) return;
+      const clientX = Math.round(event.clientX);
+      const clientY = Math.round(event.clientY);
+
+      // Mobile Safari / Chrome tap-disambiguation often requires pointerup/touchend/click for audio unlock
+      attemptSyncAudioUnlock(
+        event.type,
+        event.pointerType || "touch",
+        event.isTrusted,
+        event.isPrimary,
+        clientX,
+        clientY
+      );
+
+      if (!activatedRef.current) {
+        suppressClickUntilRef.current = performance.now() + 520;
+        startConvergenceAt(clientX, clientY);
+      }
+    },
+    [attemptSyncAudioUnlock, startConvergenceAt]
+  );
+
+  const handleTouchEnd = useCallback(
+    (event: React.TouchEvent<HTMLButtonElement>) => {
+      if (!event.isTrusted) return;
+      const touch = event.changedTouches?.[0];
+      const clientX = touch
+        ? Math.round(touch.clientX)
+        : Math.round(window.innerWidth * 0.5);
+      const clientY = touch
+        ? Math.round(touch.clientY)
+        : Math.round(window.innerHeight * 0.5);
+
+      attemptSyncAudioUnlock(
+        event.type,
+        "touch",
+        event.isTrusted,
+        true,
+        clientX,
+        clientY
+      );
+
+      if (!activatedRef.current) {
+        suppressClickUntilRef.current = performance.now() + 520;
+        startConvergenceAt(clientX, clientY);
+      }
+    },
+    [attemptSyncAudioUnlock, startConvergenceAt]
   );
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (activatedRef.current) return;
       if (!isValidPreludeKeyboardActivation(event)) return;
 
       event.preventDefault();
-      suppressClickUntilRef.current = performance.now() + 520;
       const cx = Math.round(window.innerWidth * 0.5);
       const cy = Math.round(window.innerHeight * 0.5);
 
-      onTrustedUnlock?.({
-        triggerSource: "cosmic-prelude",
-        eventType: event.type,
-        pointerType: "keyboard",
-        isTrusted: event.isTrusted,
-        clientX: cx,
-        clientY: cy,
-        targetElement: "button[data-cosmic-prelude]",
-      });
+      attemptSyncAudioUnlock(
+        event.type,
+        "keyboard",
+        event.isTrusted,
+        true,
+        cx,
+        cy
+      );
 
+      if (activatedRef.current) return;
+      suppressClickUntilRef.current = performance.now() + 520;
       startConvergenceAt(cx, cy);
     },
-    [onTrustedUnlock, startConvergenceAt]
+    [attemptSyncAudioUnlock, startConvergenceAt]
   );
 
   const handleClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
-      if (activatedRef.current) return;
       if (!event.isTrusted) return;
-      if (performance.now() <= suppressClickUntilRef.current) return;
 
       const cx =
         event.clientX > 0
@@ -334,19 +529,21 @@ export function CosmicPrelude({
           ? Math.round(event.clientY)
           : Math.round(window.innerHeight * 0.5);
 
-      onTrustedUnlock?.({
-        triggerSource: "cosmic-prelude",
-        eventType: event.type,
-        pointerType: event.detail === 0 ? "keyboard" : "mouse",
-        isTrusted: event.isTrusted,
-        clientX: cx,
-        clientY: cy,
-        targetElement: "button[data-cosmic-prelude]",
-      });
+      // Even if pointerdown started visuals, allow synthetic click phase of physical tap to finalize unlock if still suspended
+      attemptSyncAudioUnlock(
+        event.type,
+        event.detail === 0 ? "keyboard" : "mouse",
+        event.isTrusted,
+        true,
+        cx,
+        cy
+      );
 
+      if (activatedRef.current) return;
+      if (performance.now() <= suppressClickUntilRef.current) return;
       startConvergenceAt(cx, cy);
     },
-    [onTrustedUnlock, startConvergenceAt]
+    [attemptSyncAudioUnlock, startConvergenceAt]
   );
 
   return (
@@ -370,30 +567,36 @@ export function CosmicPrelude({
             twinkleIntensity={0.28}
             rotationSpeed={0.014}
             starColors={COSMIC_STAR_COLORS}
-            layers={4}
+            layers={budget.galaxyLayers}
+            dpr={budget.galaxyDpr}
             starSize={0.58}
             flareIntensity={0.22}
             clickWarp={true}
+            listenWindowPointer={false}
             transparent={true}
             backgroundColor="#050505"
             opacity={0.78}
             disableAnimation={reducedMotion}
             controlRef={galaxyRef}
             opacityMulRef={galaxyOpacityMulRef}
+            onShaderCompiled={handleShaderCompiled}
             onContextUnavailable={handleContextUnavailable}
           />
         </div>
       )}
 
-      {/* Layer 2 — Original Orb restrained central gravitational core */}
+      {/* Layer 2 — Bounded 220x220 Orb central gravitational core (~97% pixel reduction on mobile) */}
       {!webglFallback && (
-        <div className="pointer-events-none absolute inset-0 z-10 mix-blend-screen">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-[220px] w-[220px] -translate-x-1/2 -translate-y-1/2 mix-blend-screen"
+        >
           <Orb
             colors={COSMIC_STAR_COLORS}
             backgroundColor="#050505"
-            size={0.045}
+            size={0.22}
             glow={2.6}
-            bleed={5.5}
+            bleed={4.2}
             wobble={0.95}
             highlight={0.1}
             trail={0}
@@ -402,30 +605,48 @@ export function CosmicPrelude({
             rotateOnHover={false}
             followCursor={false}
             clickPulse={false}
+            listenWindowPointer={false}
             intro={false}
             opacity={0.12}
+            dpr={budget.orbDpr}
             paused={reducedMotion}
             controlRef={orbRef}
             opacityMulRef={orbOpacityMulRef}
             sizeMulRef={orbSizeMulRef}
             breathRef={breathRef}
+            onShaderCompiled={handleShaderCompiled}
             onContextUnavailable={handleContextUnavailable}
           />
         </div>
       )}
 
-      {/* Layer 3 — Protagonist stars, ghostly gravitational filament, touch energy ribbon & convergence */}
+      {/* Layer 3 — Protagonist stars, asymmetric LightTunnel trails, touch ribbon & diffraction needles */}
       <canvas
         ref={overlayCanvasRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-20 block h-full w-full"
       />
 
+      {/* Layer 4 — Bounded GPU-driven WebGL2 Stellar Birth corona & 3D curl-swirl particle core (Acts VI-VII) */}
+      {!webglFallback && (
+        <canvas
+          ref={birthCanvasRef}
+          aria-hidden="true"
+          style={{
+            width: `${budget.birthCanvasSizePx}px`,
+            height: `${budget.birthCanvasSizePx}px`,
+          }}
+          className="pointer-events-none absolute left-1/2 top-1/2 z-[25] block -translate-x-1/2 -translate-y-1/2 mix-blend-screen"
+        />
+      )}
+
       {/* Invisible fullscreen interaction surface (zero visible buttons, text, or hints) */}
       <button
         type="button"
         data-cosmic-prelude="true"
         onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onTouchEnd={handleTouchEnd}
         onKeyDown={handleKeyDown}
         onClick={handleClick}
         aria-label="Begin the story"

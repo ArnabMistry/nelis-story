@@ -137,10 +137,20 @@ export function StoryExperience() {
       if (!event.isTrusted && !mockTouchStep) return;
 
       const target = event.target as Element | null;
+      if (target && target.closest("[data-sound-toggle]")) {
+        return;
+      }
+
+      // CosmicPrelude handles `pointerdown` itself synchronously before visuals.
+      // For follow-up activation phases (`pointerup`, `touchend`, `click`), allow retry
+      // if mobile browser did not unlock AudioContext during `pointerdown`.
       if (
+        event.isTrusted &&
         target &&
-        (target.closest("[data-sound-toggle]") ||
-          (event.isTrusted && target.closest("[data-cosmic-prelude]")))
+        target.closest("[data-cosmic-prelude]") &&
+        (event.type === "pointerdown" ||
+          event.type === "touchstart" ||
+          engine.isAudioUnlocked())
       ) {
         return;
       }
@@ -150,8 +160,12 @@ export function StoryExperience() {
           ? String((event as PointerEvent).pointerType)
           : event.type === "touchstart" || event.type === "touchend"
             ? "touch"
-            : "keyboard";
+            : event.type === "click"
+              ? "mouse"
+              : "keyboard";
 
+      const isPrimary =
+        "isPrimary" in event ? Boolean((event as PointerEvent).isPrimary) : true;
       const clientX =
         "clientX" in event ? Math.round((event as PointerEvent).clientX) : undefined;
       const clientY =
@@ -175,9 +189,11 @@ export function StoryExperience() {
         return;
       }
 
-      // Retry unlock on pointerup/touchend only if context is still not running
+      // Skip redundant follow-up unlock retries once AudioContext is confirmed running
       if (
-        (event.type === "pointerup" || event.type === "touchend") &&
+        (event.type === "pointerup" ||
+          event.type === "touchend" ||
+          event.type === "click") &&
         engine.isAudioUnlocked()
       ) {
         return;
@@ -187,6 +203,7 @@ export function StoryExperience() {
         eventId: nextEventId++,
         eventType: event.type,
         pointerType: ptrType,
+        isPrimary,
         isTrusted: event.isTrusted,
         mockTouchStep,
         clientX,
@@ -230,6 +247,10 @@ export function StoryExperience() {
       });
     }
 
+    document.addEventListener("click", handleTrustedUnlock, {
+      capture: true,
+      passive: true,
+    });
     document.addEventListener("keydown", handleTrustedUnlock, {
       capture: true,
       passive: true,
@@ -252,6 +273,9 @@ export function StoryExperience() {
           capture: true,
         });
       }
+      document.removeEventListener("click", handleTrustedUnlock, {
+        capture: true,
+      });
       document.removeEventListener("keydown", handleTrustedUnlock, {
         capture: true,
       });
@@ -754,11 +778,12 @@ export function StoryExperience() {
   const handlePreludeTrustedUnlock = useCallback(
     (meta: PreludeGestureUnlockMeta) => {
       const engine = typingAudioRef.current;
-      if (!engine || !engine.isEnabled()) return;
-      void engine.unlockSyncFromGesture({
+      if (!engine || !engine.isEnabled()) return undefined;
+      return engine.unlockSyncFromGesture({
         triggerSource: meta.triggerSource,
         eventType: meta.eventType,
         pointerType: meta.pointerType,
+        isPrimary: meta.isPrimary,
         isTrusted: meta.isTrusted,
         clientX: meta.clientX,
         clientY: meta.clientY,
@@ -769,7 +794,17 @@ export function StoryExperience() {
     []
   );
 
+  const isPreludeAudioUnlocked = useCallback(
+    () => typingAudioRef.current?.isAudioUnlocked() ?? false,
+    []
+  );
+
+  const handlePreludeMidpointCheckpoint = useCallback(() => {
+    typingAudioRef.current?.logLifecycleCheckpoint("cosmic-prelude:midpoint");
+  }, []);
+
   const handleCosmicPreludeComplete = useCallback(() => {
+    typingAudioRef.current?.logLifecycleCheckpoint("cosmic-prelude:handoff");
     setState((current) =>
       current === "cosmic-prelude" ? "opening" : current
     );
@@ -906,6 +941,8 @@ export function StoryExperience() {
         <CosmicPrelude
           reducedMotion={reducedMotion}
           onTrustedUnlock={handlePreludeTrustedUnlock}
+          isAudioUnlocked={isPreludeAudioUnlocked}
+          onMidpointCheckpoint={handlePreludeMidpointCheckpoint}
           onComplete={handleCosmicPreludeComplete}
         />
       )}
