@@ -15,12 +15,14 @@ const FILES = [
   "src/lib/cosmic/TouchRipple.ts",
   "src/lib/cosmic/ConvergenceParticles.ts",
   "src/lib/cosmic/CosmicTimeline.ts",
+  "src/lib/bouquet/heartSwarmReveal.ts",
   "src/lib/flower/awakeningState.ts",
   "src/lib/flower/stargazerShaders.ts",
   "src/config/animation.ts",
   "tests/typingAudioEngine.test.ts",
   "tests/cosmicPrelude.test.ts",
   "tests/stargazerAwakening.test.ts",
+  "tests/heartSwarmReveal.test.ts",
 ];
 
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
@@ -60,6 +62,7 @@ try {
     path.join(OUT_DIR, "tests/typingAudioEngine.test.js"),
     path.join(OUT_DIR, "tests/cosmicPrelude.test.js"),
     path.join(OUT_DIR, "tests/stargazerAwakening.test.js"),
+    path.join(OUT_DIR, "tests/heartSwarmReveal.test.js"),
   ];
   const res = spawnSync(process.execPath, ["--test", ...compiledTests], {
     stdio: "inherit",

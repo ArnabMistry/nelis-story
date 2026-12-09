@@ -21,7 +21,9 @@ type HeartPhase = "hidden" | "drawing" | "beating" | "activated";
  * Drawing (stroke-dashoffset) and heartbeat (wrapper scale/glow) are kept
  * on separate elements so neither overrides the other.
  */
-const PRIMARY_SKETCH_PATH =
+export const HEART_VIEWBOX = { width: 48, height: 44 } as const;
+
+export const PRIMARY_SKETCH_PATH =
   "M 24.4 13.6 C 22.6 8.2, 16.2 4.8, 10.6 7.3 C 5.0 9.8, 4.4 17.2, 8.7 23.1 C 13.0 29.0, 20.6 34.4, 24.8 38.7 C 28.6 34.0, 36.8 27.6, 40.3 20.6 C 43.3 14.6, 40.0 7.4, 33.6 6.4 C 28.4 5.6, 24.2 9.2, 23.0 14.4";
 
 const SECONDARY_SKETCH_PATH =

@@ -4,8 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ANIMATION_TIMING } from "@/config/animation";
 import { BOUQUET_MESSAGE } from "@/config/story";
 import { segmentGraphemes } from "@/lib/animation/typewriter";
+import {
+  HeartSwarmReveal,
+  type HeartSwarmDebugSnapshot,
+} from "@/lib/bouquet/heartSwarmReveal";
 import type { BouquetMessageLineConfig, ScreenOrigin } from "@/types/story";
 import { HandDrawnHeart } from "./HandDrawnHeart";
+
+type HeartSwarmWindow = Window & {
+  __HEART_SWARM__?: HeartSwarmDebugSnapshot;
+};
 
 interface BouquetMessageOverlayProps {
   /** Begins the sequential 3-line light-writing reveal once the bouquet settles. */
@@ -228,6 +236,8 @@ export function BouquetMessageOverlay({
 
     const motes: WritingMote[] = [];
     const fireflies = createHeartFireflies(12);
+    const heartSwarm = new HeartSwarmReveal();
+    let finalSwarmSnapshotEmitted = false;
 
     let lineIndex = 0;
     let lineElapsed = 0;
@@ -292,11 +302,12 @@ export function BouquetMessageOverlay({
               lineIndex++;
               lineElapsed = 0;
               postPauseElapsed = 0;
-              if (lineIndex >= parsedLines.length) {
-                allWritten = true;
-                setShowHeart(true);
-                onAllLinesWrittenRef.current?.();
-              }
+            if (lineIndex >= parsedLines.length) {
+              allWritten = true;
+              onAllLinesWrittenRef.current?.();
+              cachedHeartCenter = measureHeartCenter();
+              heartSwarm.start(width, height, cachedHeartCenter, reducedMotion);
+            }
             }
           }
         } else {
@@ -387,12 +398,41 @@ export function BouquetMessageOverlay({
                 allWritten = true;
                 if (!heartTriggered) {
                   heartTriggered = true;
-                  setShowHeart(true);
                   onAllLinesWrittenRef.current?.();
+                  cachedHeartCenter = measureHeartCenter();
+                  heartSwarm.start(
+                    width,
+                    height,
+                    cachedHeartCenter,
+                    reducedMotion
+                  );
                 }
               }
             }
           }
+        }
+      }
+
+      // 1b. "The Little Messengers" — bouquet stamen particle swarm & champagne ribbon heart reveal
+      if (heartSwarm.isActive()) {
+        if (!cachedHeartCenter) {
+          cachedHeartCenter = measureHeartCenter();
+          heartSwarm.updateTargets(width, height, cachedHeartCenter);
+        }
+        const revealNativeHeartNow = heartSwarm.step(dt);
+        if (revealNativeHeartNow) {
+          setShowHeart(true);
+        }
+        heartSwarm.render(ctx);
+        if (typeof window !== "undefined") {
+          (window as HeartSwarmWindow).__HEART_SWARM__ =
+            heartSwarm.getSnapshot();
+        }
+      } else if (heartSwarm.isCompleted() && !finalSwarmSnapshotEmitted) {
+        finalSwarmSnapshotEmitted = true;
+        if (typeof window !== "undefined") {
+          (window as HeartSwarmWindow).__HEART_SWARM__ =
+            heartSwarm.getSnapshot();
         }
       }
 
@@ -494,6 +534,7 @@ export function BouquetMessageOverlay({
 
       const shouldContinue =
         !allWritten ||
+        heartSwarm.isActive() ||
         motes.length > 0 ||
         (ambient.enabled && !reducedMotion);
 
@@ -527,6 +568,7 @@ export function BouquetMessageOverlay({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       wakeupLoopRef.current = null;
+      heartSwarm.reset();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("resize", resizeCanvas);
     };
