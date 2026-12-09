@@ -48,6 +48,9 @@ export interface GalaxyProps
   controlRef?: MutableRefObject<GalaxyHandle | null>;
   opacityMulRef?: MutableRefObject<number>;
   onContextUnavailable?: () => void;
+  /** Disable global window pointer listeners when driven explicitly by CosmicPrelude. */
+  listenWindowPointer?: boolean;
+  onShaderCompiled?: (durationMs: number) => void;
 }
 
 const MAX_LAYERS = 8;
@@ -328,6 +331,8 @@ export const Galaxy = ({
   controlRef,
   opacityMulRef,
   onContextUnavailable,
+  listenWindowPointer = true,
+  onShaderCompiled,
   ...rest
 }: GalaxyProps) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -336,6 +341,7 @@ export const Galaxy = ({
   const opacityMulExternalRef = useRef(opacityMulRef);
   const controlExternalRef = useRef(controlRef);
   const contextUnavailableRef = useRef(onContextUnavailable);
+  const shaderCompiledRef = useRef(onShaderCompiled);
 
   const palette = Array.isArray(starColors) ? starColors.filter(Boolean).slice(0, MAX_COLORS) : [];
   const settings = {
@@ -366,6 +372,7 @@ export const Galaxy = ({
     backgroundColor,
     opacity: clamp(opacity, 0, 1),
     dpr,
+    listenWindowPointer,
   };
   const settingsRef = useRef(settings);
 
@@ -374,6 +381,7 @@ export const Galaxy = ({
     opacityMulExternalRef.current = opacityMulRef;
     controlExternalRef.current = controlRef;
     contextUnavailableRef.current = onContextUnavailable;
+    shaderCompiledRef.current = onShaderCompiled;
     wakeRef.current?.();
   });
 
@@ -419,10 +427,14 @@ export const Galaxy = ({
       return found.linked;
     };
     const initial = settingsRef.current;
+    const compileStart = typeof performance !== 'undefined' ? performance.now() : 0;
     if (!variant(initial.palette.length > 0, false, false, true)) {
       programs.forEach((found) => found.program && gl.deleteProgram(found.program));
       contextUnavailableRef.current?.();
       return undefined;
+    }
+    if (typeof performance !== 'undefined') {
+      shaderCompiledRef.current?.(Math.max(0, performance.now() - compileStart));
     }
 
     const buffer = gl.createBuffer();
@@ -518,7 +530,13 @@ export const Galaxy = ({
       gl.uniform1f(u.uMode, mode);
       gl.uniform3fv(u.uBackground, background);
       const extOpacityMul = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
-      gl.uniform1f(u.uOpacity, clamp(s.opacity * extOpacityMul, 0, 1));
+      const effOpacity = clamp(s.opacity * extOpacityMul, 0, 1);
+      if (effOpacity <= 0.002) {
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return;
+      }
+      gl.uniform1f(u.uOpacity, effOpacity);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
@@ -554,12 +572,17 @@ export const Galaxy = ({
       if (Math.abs(target - state.active) < 0.001) state.active = target;
 
       render();
-      const busy = motion > 0 || state.boost > 0 || state.active !== target || state.reveal < 1;
+      const extOpacity = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
+      const sleeping = clamp(s.opacity * extOpacity, 0, 1) <= 0.002;
+      const busy = !sleeping && (motion > 0 || state.boost > 0 || state.active !== target || state.reveal < 1);
       if (busy) raf = requestAnimationFrame(frame);
       else last = 0;
     };
 
     const wake = () => {
+      const s = settingsRef.current;
+      const extOpacity = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
+      if (clamp(s.opacity * extOpacity, 0, 1) <= 0.002) return;
       if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
     };
 
@@ -637,11 +660,13 @@ export const Galaxy = ({
     });
     intersection.observe(container);
     canvas.addEventListener('webglcontextlost', onContextLost);
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('pointerdown', onPointerDown, { passive: true });
-    window.addEventListener('pointerup', onPointerUp, { passive: true });
-    window.addEventListener('pointercancel', onPointerUp, { passive: true });
-    document.documentElement.addEventListener('pointerleave', onPointerLeave);
+    if (initial.listenWindowPointer) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerdown', onPointerDown, { passive: true });
+      window.addEventListener('pointerup', onPointerUp, { passive: true });
+      window.addEventListener('pointercancel', onPointerUp, { passive: true });
+      document.documentElement.addEventListener('pointerleave', onPointerLeave);
+    }
     document.addEventListener('visibilitychange', onVisibility);
     resize();
 
@@ -671,11 +696,13 @@ export const Galaxy = ({
       resizeObserver.disconnect();
       intersection.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      document.documentElement.removeEventListener('pointerleave', onPointerLeave);
+      if (initial.listenWindowPointer) {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerdown', onPointerDown);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+        document.documentElement.removeEventListener('pointerleave', onPointerLeave);
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       programs.forEach((found) => found.program && gl.deleteProgram(found.program));
       gl.deleteBuffer(buffer);

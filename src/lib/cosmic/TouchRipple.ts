@@ -1,3 +1,5 @@
+import { drawGlowSprite } from "./glowSprites";
+
 const MAX_RIPPLE_MOTES = 16;
 const STREAM_HISTORY = 24;
 
@@ -106,16 +108,7 @@ export class TouchRipple {
     const flashAlpha = Math.exp(-progress * 3.8) * 0.94 * fadeMul;
     if (flashAlpha > 0.005) {
       const flashR = 24 + progress * 38;
-      const grad = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, flashR);
-      grad.addColorStop(0, `rgba(255, 250, 244, ${flashAlpha})`);
-      grad.addColorStop(0.22, `rgba(245, 237, 228, ${flashAlpha * 0.68})`);
-      grad.addColorStop(0.55, `rgba(232, 211, 180, ${flashAlpha * 0.25})`);
-      grad.addColorStop(0.84, `rgba(178, 31, 59, ${flashAlpha * 0.08})`);
-      grad.addColorStop(1, "rgba(178, 31, 59, 0)");
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, flashR, 0, Math.PI * 2);
-      ctx.fill();
+      drawGlowSprite(ctx, "pinpoint", this.x, this.y, flashR, flashAlpha);
     }
 
     // 2. Wide, ultra-soft atmospheric gravitational whisper travelling outward through starfield
@@ -179,14 +172,7 @@ export class TouchRipple {
 
       const headGlowAlpha = Math.sin(streamT * Math.PI) * 0.74 * fadeMul;
       if (headGlowAlpha > 0.01) {
-        const g = ctx.createRadialGradient(this.headX, this.headY, 0, this.headX, this.headY, 5.5);
-        g.addColorStop(0, `rgba(255, 250, 244, ${headGlowAlpha})`);
-        g.addColorStop(0.45, `rgba(232, 211, 180, ${headGlowAlpha * 0.42})`);
-        g.addColorStop(1, "rgba(232, 211, 180, 0)");
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(this.headX, this.headY, 5.5, 0, Math.PI * 2);
-        ctx.fill();
+        drawGlowSprite(ctx, "ivory", this.headX, this.headY, 6.2, headGlowAlpha);
       }
     }
 
@@ -249,21 +235,7 @@ export class TouchRipple {
       if (alpha <= 0.01) continue;
 
       const radius = this.moteSize[i] * (1 - t * 0.35);
-      const glow = ctx.createRadialGradient(
-        this.moteX[i],
-        this.moteY[i],
-        0,
-        this.moteX[i],
-        this.moteY[i],
-        radius * 2.8
-      );
-      glow.addColorStop(0, `rgba(245, 237, 228, ${alpha})`);
-      glow.addColorStop(0.42, `rgba(232, 211, 180, ${alpha * 0.42})`);
-      glow.addColorStop(1, "rgba(232, 211, 180, 0)");
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(this.moteX[i], this.moteY[i], radius * 2.8, 0, Math.PI * 2);
-      ctx.fill();
+      drawGlowSprite(ctx, "champagne", this.moteX[i], this.moteY[i], radius * 3.0, alpha);
     }
 
     if (!anyAlive) {

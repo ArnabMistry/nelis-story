@@ -37,10 +37,12 @@ export interface OrbProps {
   className?: string;
   style?: CSSProperties;
   /** Non-re-rendering lifecycle extensions for timeline coordination & fallback. */
+  listenWindowPointer?: boolean;
   controlRef?: MutableRefObject<OrbHandle | null>;
   opacityMulRef?: MutableRefObject<number>;
   sizeMulRef?: MutableRefObject<number>;
   breathRef?: MutableRefObject<number>;
+  onShaderCompiled?: (ms: number) => void;
   onContextUnavailable?: () => void;
 }
 
@@ -265,10 +267,12 @@ export const Orb = ({
   dpr,
   className = '',
   style,
+  listenWindowPointer = true,
   controlRef,
   opacityMulRef,
   sizeMulRef,
   breathRef,
+  onShaderCompiled,
   onContextUnavailable,
 }: OrbProps) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -278,6 +282,8 @@ export const Orb = ({
   const opacityMulExternalRef = useRef(opacityMulRef);
   const sizeMulExternalRef = useRef(sizeMulRef);
   const breathExternalRef = useRef(breathRef);
+  const listenWindowExternalRef = useRef(listenWindowPointer);
+  const shaderCompiledExternalRef = useRef(onShaderCompiled);
   const contextUnavailableRef = useRef(onContextUnavailable);
 
   const palette = Array.isArray(colors) ? colors : [];
@@ -316,6 +322,8 @@ export const Orb = ({
     opacityMulExternalRef.current = opacityMulRef;
     sizeMulExternalRef.current = sizeMulRef;
     breathExternalRef.current = breathRef;
+    listenWindowExternalRef.current = listenWindowPointer;
+    shaderCompiledExternalRef.current = onShaderCompiled;
     contextUnavailableRef.current = onContextUnavailable;
     wakeRef.current?.();
   });
@@ -335,11 +343,13 @@ export const Orb = ({
       return undefined;
     }
 
+    const compileT0 = performance.now();
     const program = link(gl);
     if (!program) {
       contextUnavailableRef.current?.();
       return undefined;
     }
+    shaderCompiledExternalRef.current?.(performance.now() - compileT0);
     const u = program.uniforms;
 
     const buffer = gl.createBuffer();
@@ -432,12 +442,18 @@ export const Orb = ({
 
     const render = () => {
       const s = settingsRef.current;
+      const extOpacity = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
+      const effOpacity = clamp(s.opacity * extOpacity, 0, 1);
+      if (effOpacity <= 0.002) {
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return;
+      }
       const [c1, c2, c3] = s.colors.map((value) => shiftHue(parse(value), s.hue));
       const reveal = state.reveal;
       const back = reveal - 1;
       const grow = 1 + 2.2 * back * back * back + 1.2 * back * back;
       const extSize = sizeMulExternalRef.current ? sizeMulExternalRef.current.current : 1;
-      const extOpacity = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
       const extBreath = breathExternalRef.current ? breathExternalRef.current.current : 0.45;
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.useProgram(program.program);
@@ -473,6 +489,11 @@ export const Orb = ({
     const frame = (now: number) => {
       raf = 0;
       if (!visible || document.hidden) return;
+      const extOpacity = opacityMulExternalRef.current ? opacityMulExternalRef.current.current : 1;
+      if (extOpacity <= 0.002) {
+        last = 0;
+        return;
+      }
       const s = settingsRef.current;
       const dt = last ? clamp((now - last) / 1000, 0.0005, 0.05) : 1 / 60;
       last = now;
@@ -568,6 +589,7 @@ export const Orb = ({
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      if (!listenWindowExternalRef.current) return;
       const s = settingsRef.current;
       locate(event);
       if (!event.isTrusted || !pointer.inside || !s.clickPulse || s.paused || reduce) return;
