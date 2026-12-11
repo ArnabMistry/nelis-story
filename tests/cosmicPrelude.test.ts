@@ -461,16 +461,25 @@ test("18-second CosmicTimeline configuration sums to 18000ms and fires onMidpoin
   };
 
   let midpointFired = false;
+  const order: string[] = [];
   await new Promise<void>((resolve) => {
     timeline.playConvergence(refs, true, {
+      onAckWave: () => order.push("ack"),
       onMidpointCheckpoint: () => {
         midpointFired = true;
+        order.push("midpoint");
       },
-      onComplete: () => resolve(),
+      onBloomPeak: () => order.push("bloomPeak"),
+      onSilenceStart: () => order.push("silence"),
+      onComplete: () => {
+        order.push("complete");
+        resolve();
+      },
     });
   });
 
   assert.equal(midpointFired, true);
+  assert.deepEqual(order, ["ack", "midpoint", "bloomPeak", "silence", "complete"]);
   timeline.stop();
 });
 

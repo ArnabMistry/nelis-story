@@ -1317,3 +1317,121 @@ test("letter-reveal writing audio attenuates smoothly with progress, stops at 10
 
   engine.dispose();
 });
+
+test("cosmic prelude audio assets exist as compact MP3s with originals untouched, and cues synchronize without duplication or leak", async () => {
+  const repoRoot = process.cwd();
+  const pairs = [
+    { out: "cosmic-activation.mp3", orig: "activation_sound_space.mp3", maxBytes: 80_000 },
+    { out: "cosmic-impact.mp3", orig: "space_impact.mp3", maxBytes: 150_000 },
+    { out: "cosmic-ambience.mp3", orig: "space_sound.mp3", maxBytes: 600_000 },
+  ];
+
+  for (const p of pairs) {
+    const pubPath = path.join(repoRoot, "public", "audio", "sfx", p.out);
+    const origPath = path.join(repoRoot, "assets", "audio-originals", p.orig);
+    assert.equal(fs.existsSync(pubPath), true, `${p.out} must exist in public/audio/sfx`);
+    assert.equal(fs.existsSync(origPath), true, `${p.orig} original must be preserved`);
+
+    const stat = fs.statSync(pubPath);
+    assert.ok(stat.size > 10_000 && stat.size < p.maxBytes, `${p.out} size=${stat.size}`);
+    const header = fs.readFileSync(pubPath).subarray(0, 4).toString("ascii");
+    assert.notEqual(header, "RIFF", `${p.out} must be encoded as MP3`);
+  }
+
+  // Confirm updated Stargazer hold copy & Cosmic delayed hint copy
+  const storySrc = fs.readFileSync(path.join(repoRoot, "src", "config", "story.ts"), "utf8");
+  assert.ok(storySrc.includes("Hold for a moment, and watch something beautiful bloom."));
+  const preludeSrc = fs.readFileSync(path.join(repoRoot, "src", "components", "storytelling", "CosmicPrelude.tsx"), "utf8");
+  assert.ok(preludeSrc.includes("A little touch, and the stars will find each other."));
+
+  // Audio playback lifecycle on single interaction -> impact ducking -> silence fadeout -> clean stop
+  const mockCtx = new MockAudioContext(false);
+  mockCtx.decodeAudioData = async (data: ArrayBuffer) => {
+    if (data.byteLength === 512) return new MockBuffer(Math.round(44100 * 0.86), 44100, 0.25);
+    if (data.byteLength === 4096) return new MockBuffer(Math.round(44100 * 18.5), 44100, 0.25);
+    if (data.byteLength === 1024) return new MockBuffer(Math.round(44100 * 2.9), 44100, 0.25);
+    return new MockBuffer(8820, 44100, 0.3);
+  };
+
+  const engine = new TypingAudioEngine({
+    initialEnabled: true,
+    audioContextFactory: () => mockCtx,
+    fetchImpl: async (url: string) => ({
+      ok: true,
+      async arrayBuffer() {
+        const len = url.includes("cosmic-activation")
+          ? 512
+          : url.includes("cosmic-ambience")
+            ? 4096
+            : url.includes("cosmic-impact")
+              ? 1024
+              : 256;
+        return new ArrayBuffer(len);
+      },
+    }),
+  });
+
+  engine.preloadSfxCues(["cosmic-activation", "cosmic-ambience", "cosmic-impact"]);
+  const unlockPromise = engine.unlockSyncFromGesture({
+    eventId: 501,
+    triggerSource: "cosmic-prelude",
+    isTrusted: true,
+    isPrimary: true,
+    eventType: "pointerdown",
+    pointerType: "touch",
+  });
+  engine.preloadSfxCues(["cosmic-activation", "cosmic-ambience", "cosmic-impact"]);
+
+  // Requested synchronously right on activation while context was still suspended
+  engine.playSfxCue("cosmic-activation", {
+    triggerSource: "cosmic-prelude",
+    isTrusted: true,
+    dedupKey: "cosmic-run-0",
+  });
+  engine.playSfxCue("cosmic-ambience", {
+    triggerSource: "cosmic-prelude",
+    isTrusted: true,
+    dedupKey: "cosmic-run-0",
+  });
+  // Rapid duplicate tap prevented
+  engine.playSfxCue("cosmic-activation", {
+    triggerSource: "cosmic-prelude",
+    isTrusted: true,
+    dedupKey: "cosmic-run-0",
+  });
+
+  mockCtx.resolveResume();
+  await unlockPromise;
+  await flushMicrotasks();
+
+  const actSources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && Math.abs((s.buffer?.duration ?? 0) - 0.86) < 0.05
+  );
+  const ambSources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && Math.abs((s.buffer?.duration ?? 0) - 18.5) < 0.1
+  );
+  assert.equal(actSources.length, 1);
+  assert.equal(ambSources.length, 1);
+  assert.equal(ambSources[0].loop, false);
+
+  // Impact triggers once and schedules ducking ramp on ambience gain cleanly
+  engine.duckSfxCue("cosmic-ambience", 0.42, 0.16, 0.9, 0.8);
+  engine.playSfxCue("cosmic-impact", {
+    triggerSource: "lifecycle",
+    dedupKey: "cosmic-run-0",
+  });
+  const impSources = mockCtx.sources.filter(
+    (s) => s.startedCalls.length === 1 && Math.abs((s.buffer?.duration ?? 0) - 2.9) < 0.05
+  );
+  assert.equal(impSources.length, 1);
+  const duckedRamp = mockCtx.gains.some((g) =>
+    g.gain.ramps.some((r) => Math.abs(r.target - 0.14 * 0.42) < 0.002)
+  );
+  assert.equal(duckedRamp, true);
+
+  // Act VII Silence fade-out stops ambience smoothly before handoff
+  engine.fadeOutSfxCue("cosmic-ambience", 1.15);
+  assert.equal(ambSources[0].stoppedCalls.length, 1);
+
+  engine.dispose();
+});

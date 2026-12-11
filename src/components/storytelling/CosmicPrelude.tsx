@@ -34,6 +34,10 @@ interface CosmicPreludeProps {
   reducedMotion: boolean;
   onTrustedUnlock?: (meta: PreludeGestureUnlockMeta) => Promise<boolean> | void;
   isAudioUnlocked?: () => boolean;
+  onCosmicSequenceStart?: () => void;
+  onCosmicImpact?: () => void;
+  onCosmicSilenceFade?: () => void;
+  onCosmicCleanup?: () => void;
   onMidpointCheckpoint?: () => void;
   onComplete: () => void;
 }
@@ -56,6 +60,10 @@ export function CosmicPrelude({
   reducedMotion,
   onTrustedUnlock,
   isAudioUnlocked,
+  onCosmicSequenceStart,
+  onCosmicImpact,
+  onCosmicSilenceFade,
+  onCosmicCleanup,
   onMidpointCheckpoint,
   onComplete,
 }: CosmicPreludeProps) {
@@ -65,6 +73,7 @@ export function CosmicPrelude({
   const orbRef = useRef<OrbHandle | null>(null);
 
   const [webglFallback, setWebglFallback] = useState(false);
+  const [hintVisible, setHintVisible] = useState(false);
   const webglFallbackRef = useRef(false);
   const [budget, setBudget] = useState<CosmicRenderBudget>(() =>
     computeCosmicBudget(390, 844, 1, reducedMotion)
@@ -97,6 +106,7 @@ export function CosmicPrelude({
   const activatedRef = useRef(false);
   const completedRef = useRef(false);
   const suppressClickUntilRef = useRef(0);
+  const hintTimerRef = useRef<number | null>(null);
 
   const onCompleteRef = useRef(onComplete);
   useEffect(() => {
@@ -107,6 +117,44 @@ export function CosmicPrelude({
   useEffect(() => {
     onMidpointCheckpointRef.current = onMidpointCheckpoint;
   }, [onMidpointCheckpoint]);
+
+  const onCosmicSequenceStartRef = useRef(onCosmicSequenceStart);
+  useEffect(() => {
+    onCosmicSequenceStartRef.current = onCosmicSequenceStart;
+  }, [onCosmicSequenceStart]);
+
+  const onCosmicImpactRef = useRef(onCosmicImpact);
+  useEffect(() => {
+    onCosmicImpactRef.current = onCosmicImpact;
+  }, [onCosmicImpact]);
+
+  const onCosmicSilenceFadeRef = useRef(onCosmicSilenceFade);
+  useEffect(() => {
+    onCosmicSilenceFadeRef.current = onCosmicSilenceFade;
+  }, [onCosmicSilenceFade]);
+
+  const onCosmicCleanupRef = useRef(onCosmicCleanup);
+  useEffect(() => {
+    onCosmicCleanupRef.current = onCosmicCleanup;
+  }, [onCosmicCleanup]);
+
+  // Delayed subtle interaction hint: starts invisible, appears at ~1.5s only if untouched
+  useEffect(() => {
+    if (activatedRef.current || completedRef.current) return;
+    hintTimerRef.current = window.setTimeout(() => {
+      hintTimerRef.current = null;
+      if (!activatedRef.current && !completedRef.current) {
+        setHintVisible(true);
+      }
+    }, 1500);
+
+    return () => {
+      if (hintTimerRef.current !== null) {
+        window.clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleShaderCompiled = useCallback((durationMs: number) => {
     perfMonitorRef.current.addShaderCompileMs(durationMs);
@@ -324,6 +372,7 @@ export function CosmicPrelude({
       ripple.reset();
       particles.reset();
       birthRenderer.dispose();
+      onCosmicCleanupRef.current?.();
       stellarBirthRef.current = null;
       particlesRef.current = null;
       rippleRef.current = null;
@@ -336,8 +385,17 @@ export function CosmicPrelude({
       if (activatedRef.current || completedRef.current) return;
       activatedRef.current = true;
 
+      if (hintTimerRef.current !== null) {
+        window.clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
+      }
+      setHintVisible(false);
+
       const viewW = Math.max(1, window.innerWidth);
       const viewH = Math.max(1, window.innerHeight);
+
+      // 0. Synchronize initial activation chime & ambient space bed from user touch
+      onCosmicSequenceStartRef.current?.();
 
       // 1. Act I exact touch-origin disturbance + universe reaction
       rippleRef.current?.trigger(clientX, clientY, viewW, viewH, reducedMotion);
@@ -375,14 +433,19 @@ export function CosmicPrelude({
             onMidpointCheckpointRef.current?.();
           },
           onBloomPeak: () => {
+            onCosmicImpactRef.current?.();
             orbRef.current?.triggerPulse(0.75);
             galaxyRef.current?.triggerWarp(0.36);
             stellarBirthRef.current?.triggerSpinBirth();
             particlesRef.current?.triggerConvergenceBloom();
           },
+          onSilenceStart: () => {
+            onCosmicSilenceFadeRef.current?.();
+          },
           onComplete: () => {
             if (completedRef.current) return;
             completedRef.current = true;
+            onCosmicCleanupRef.current?.();
             onCompleteRef.current();
           },
         }
@@ -640,7 +703,7 @@ export function CosmicPrelude({
         />
       )}
 
-      {/* Invisible fullscreen interaction surface (zero visible buttons, text, or hints) */}
+      {/* Fullscreen interaction surface */}
       <button
         type="button"
         data-cosmic-prelude="true"
@@ -652,6 +715,27 @@ export function CosmicPrelude({
         aria-label="Begin the story"
         className="absolute inset-0 z-30 h-full w-full cursor-pointer border-0 bg-transparent p-0 touch-manipulation focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#E8D3B4]/35"
       />
+
+      {/* Delayed lower-viewport interaction hint (~1.5s after scene entry if still untouched) */}
+      <div
+        data-cosmic-hint="true"
+        aria-hidden={!hintVisible}
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-[35] flex justify-center px-7 pb-[max(3.25rem,calc(env(safe-area-inset-bottom)+2.5rem))] text-center"
+        style={{
+          opacity: hintVisible ? 1 : 0,
+          transform:
+            reducedMotion || hintVisible
+              ? "translateY(0)"
+              : "translateY(6px)",
+          transition: reducedMotion
+            ? "opacity 350ms cubic-bezier(0.22, 1, 0.36, 1)"
+            : "opacity 1000ms cubic-bezier(0.22, 1, 0.36, 1), transform 1000ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
+      >
+        <p className="story-subtitle-typography m-0 max-w-[32ch] text-[#F5EDE4]/70 sm:max-w-[38ch]">
+          A little touch, and the stars will find each other.
+        </p>
+      </div>
     </section>
   );
 }

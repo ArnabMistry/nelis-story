@@ -120,6 +120,9 @@ export interface AudioContextLike {
 export interface TypingAudioOptions {
   src?: string;
   awakeningSrc?: string;
+  cosmicActivationSrc?: string;
+  cosmicAmbienceSrc?: string;
+  cosmicImpactSrc?: string;
   bouquetRevealSrc?: string;
   heartLaunchSrc?: string;
   heartBurstSrc?: string;
@@ -140,6 +143,9 @@ export interface TypingAudioOptions {
 export type AwakeningPlaybackState = "idle" | "holding" | "committed";
 
 export type CinematicSfxId =
+  | "cosmic-activation"
+  | "cosmic-ambience"
+  | "cosmic-impact"
   | "bouquet-reveal"
   | "letter-reveal"
   | "heart-launch"
@@ -180,6 +186,9 @@ export function computeWritingProgressGain(
 
 const DEFAULT_SRC = "/audio/sfx/typing-key.mp3";
 const DEFAULT_AWAKENING_SRC = "/audio/sfx/energy-transfer.mp3";
+const DEFAULT_COSMIC_ACTIVATION_SRC = "/audio/sfx/cosmic-activation.mp3";
+const DEFAULT_COSMIC_AMBIENCE_SRC = "/audio/sfx/cosmic-ambience.mp3";
+const DEFAULT_COSMIC_IMPACT_SRC = "/audio/sfx/cosmic-impact.mp3";
 const DEFAULT_BOUQUET_REVEAL_SRC = "/audio/sfx/bouquet-message-reveal.mp3";
 const DEFAULT_HEART_LAUNCH_SRC = "/audio/sfx/heart-firework-launch.mp3";
 const DEFAULT_HEART_BURST_SRC = "/audio/sfx/heart-firework-burst.mp3";
@@ -196,13 +205,22 @@ const SFX_DEBOUNCE_WINDOW_MS = 320;
 const SHIMMER_LOOP_START_SEC = 3.525;
 const SHIMMER_LOOP_END_SEC = 8.325;
 const ALL_SFX_CUE_IDS: readonly CinematicSfxId[] = [
+  "cosmic-activation",
+  "cosmic-ambience",
+  "cosmic-impact",
   "bouquet-reveal",
   "letter-reveal",
   "heart-launch",
   "heart-burst",
 ];
 
-type SfxAssetKey = "shimmer-reveal" | "heart-launch" | "heart-burst";
+type SfxAssetKey =
+  | "cosmic-activation"
+  | "cosmic-ambience"
+  | "cosmic-impact"
+  | "shimmer-reveal"
+  | "heart-launch"
+  | "heart-burst";
 
 interface SfxAssetCache {
   key: SfxAssetKey;
@@ -425,6 +443,18 @@ export class TypingAudioEngine {
     });
 
     this.sfxAssetCaches = {
+      "cosmic-activation": makeAssetCache(
+        "cosmic-activation",
+        options.cosmicActivationSrc ?? DEFAULT_COSMIC_ACTIVATION_SRC
+      ),
+      "cosmic-ambience": makeAssetCache(
+        "cosmic-ambience",
+        options.cosmicAmbienceSrc ?? DEFAULT_COSMIC_AMBIENCE_SRC
+      ),
+      "cosmic-impact": makeAssetCache(
+        "cosmic-impact",
+        options.cosmicImpactSrc ?? DEFAULT_COSMIC_IMPACT_SRC
+      ),
       "shimmer-reveal": makeAssetCache(
         "shimmer-reveal",
         options.bouquetRevealSrc ?? DEFAULT_BOUQUET_REVEAL_SRC
@@ -453,6 +483,34 @@ export class TypingAudioEngine {
     });
 
     this.sfxStates = {
+      "cosmic-activation": makeCueState("cosmic-activation", {
+        assetKey: "cosmic-activation",
+        assetName: "cosmic-activation.mp3",
+        defaultVolume: 0.23,
+        fadeInSec: 0.008,
+        fadeOutSec: 0.14,
+        maxPendingAgeMs: 1800,
+        trimLeadingSilenceSec: 0.14,
+      }),
+      "cosmic-ambience": makeCueState("cosmic-ambience", {
+        assetKey: "cosmic-ambience",
+        assetName: "cosmic-ambience.mp3",
+        defaultVolume: 0.14,
+        fadeInSec: 1.2,
+        fadeOutSec: 1.15,
+        loop: false,
+        maxPendingAgeMs: 2500,
+        trimLeadingSilenceSec: 0,
+      }),
+      "cosmic-impact": makeCueState("cosmic-impact", {
+        assetKey: "cosmic-impact",
+        assetName: "cosmic-impact.mp3",
+        defaultVolume: 0.24,
+        fadeInSec: 0.006,
+        fadeOutSec: 0.22,
+        maxPendingAgeMs: 1200,
+        trimLeadingSilenceSec: 0.02,
+      }),
       "bouquet-reveal": makeCueState("bouquet-reveal", {
         assetKey: "shimmer-reveal",
         assetName: "bouquet-message-reveal.mp3",
@@ -2438,6 +2496,63 @@ export class TypingAudioEngine {
   }
 
   /**
+   * Temporarily attenuates an active ambient SFX cue (e.g. ducking cosmic-ambience cleanly
+   * underneath cosmic-impact) and gently restores it if the scene continues past the hit.
+   */
+  public duckSfxCue(
+    cueId: CinematicSfxId,
+    duckMultiplier = 0.42,
+    attackSec = 0.16,
+    holdSec = 0.85,
+    recoverSec = 0.9
+  ): void {
+    const cue = this.sfxStates[cueId];
+    if (!cue || this.disposed || !this.enabled) return;
+
+    const clampedMul = Math.max(0.05, Math.min(1, duckMultiplier));
+    const voice = cue.activeVoice;
+    if (voice && !voice.fadingOut && this.audioCtx) {
+      const now = this.audioCtx.currentTime;
+      const base = Math.max(0.0001, voice.baseGain);
+      const duckedGain = Math.max(0.0001, base * clampedMul);
+      const recoverGain = Math.max(0.0001, base * 0.72);
+      const duckEnd = now + Math.max(0.02, attackSec);
+      const holdEnd = duckEnd + Math.max(0, holdSec);
+      const recoverEnd = holdEnd + Math.max(0.05, recoverSec);
+
+      voice.individualGain = duckedGain;
+      try {
+        if (typeof voice.gain.gain.cancelAndHoldAtTime === "function") {
+          voice.gain.gain.cancelAndHoldAtTime(now);
+        } else {
+          voice.gain.gain.cancelScheduledValues(now);
+          voice.gain.gain.setValueAtTime(
+            Math.max(0.0001, voice.gain.gain.value || base),
+            now
+          );
+        }
+        voice.gain.gain.linearRampToValueAtTime(duckedGain, duckEnd);
+        voice.gain.gain.setValueAtTime(duckedGain, holdEnd);
+        voice.gain.gain.linearRampToValueAtTime(recoverGain, recoverEnd);
+      } catch {
+        // Ignore automation error on stopped nodes
+      }
+      return;
+    }
+
+    if (cue.fallbackEl && !cue.fallbackEl.paused) {
+      try {
+        cue.fallbackEl.volume = Math.max(
+          0,
+          Math.min(1, cue.preset.defaultVolume * clampedMul)
+        );
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  /**
    * Smoothly attenuates an active (or pending) cinematic SFX cue in continuous sync with
    * normalized visual progress `[0..1]`, reaching complete silence cleanly at `1`.
    */
@@ -2660,6 +2775,9 @@ export class TypingAudioEngine {
     this.fallbackPool = null;
     this.awakeningFallbackEl = null;
     const cacheKeys: SfxAssetKey[] = [
+      "cosmic-activation",
+      "cosmic-ambience",
+      "cosmic-impact",
       "shimmer-reveal",
       "heart-launch",
       "heart-burst",

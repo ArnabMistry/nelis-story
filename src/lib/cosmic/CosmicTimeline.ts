@@ -29,6 +29,7 @@ export interface CosmicConvergenceCallbacks {
   onMidpointCheckpoint?: () => void;
   onRecognitionPause?: () => void;
   onBloomPeak?: () => void;
+  onSilenceStart?: () => void;
   onComplete: () => void;
 }
 
@@ -187,6 +188,7 @@ export class CosmicTimeline {
             current: 1,
             duration: 0.6,
             ease: "power2.inOut",
+            onStart: () => callbacks.onSilenceStart?.(),
           },
           2.45
         )
@@ -514,15 +516,16 @@ export class CosmicTimeline {
     // ACT VII — SILENCE (14.85s -> 16.20s)
     // Particles return, Galaxy/trails fade, single warm-ivory point rests briefly -> black.
     // -------------------------------------------------------------------------
-    tl.to(
-      refs.collapse,
-      {
-        current: 1,
-        duration: collapseDur,
-        ease: "power2.inOut",
-      },
-      tAct7
-    )
+    tl.call(() => callbacks.onSilenceStart?.(), undefined, tAct7)
+      .to(
+        refs.collapse,
+        {
+          current: 1,
+          duration: collapseDur,
+          ease: "power2.inOut",
+        },
+        tAct7
+      )
       .to(
         refs.galaxyOpacityMul,
         {

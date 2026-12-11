@@ -121,6 +121,11 @@ export function StoryExperience() {
     });
     typingAudioRef.current = engine;
     engine.preload();
+    engine.preloadSfxCues([
+      "cosmic-activation",
+      "cosmic-ambience",
+      "cosmic-impact",
+    ]);
 
     let nextEventId = 1;
 
@@ -786,7 +791,7 @@ export function StoryExperience() {
     (meta: PreludeGestureUnlockMeta) => {
       const engine = typingAudioRef.current;
       if (!engine || !engine.isEnabled()) return undefined;
-      return engine.unlockSyncFromGesture({
+      const unlockPromise = engine.unlockSyncFromGesture({
         triggerSource: meta.triggerSource,
         eventType: meta.eventType,
         pointerType: meta.pointerType,
@@ -797,6 +802,12 @@ export function StoryExperience() {
         targetElement: meta.targetElement,
         internalHandlerReceived: true,
       });
+      engine.preloadSfxCues([
+        "cosmic-activation",
+        "cosmic-ambience",
+        "cosmic-impact",
+      ]);
+      return unlockPromise;
     },
     []
   );
@@ -806,16 +817,58 @@ export function StoryExperience() {
     []
   );
 
+  const handleCosmicSequenceStart = useCallback(() => {
+    const engine = typingAudioRef.current;
+    if (!engine || !engine.isEnabled()) return;
+    const dedupKey = `cosmic-run-${runKey}`;
+    engine.playSfxCue("cosmic-activation", {
+      triggerSource: "cosmic-prelude",
+      isTrusted: true,
+      dedupKey,
+    });
+    engine.playSfxCue("cosmic-ambience", {
+      triggerSource: "cosmic-prelude",
+      isTrusted: true,
+      dedupKey,
+    });
+  }, [runKey]);
+
+  const handleCosmicImpact = useCallback(() => {
+    const engine = typingAudioRef.current;
+    if (!engine || !engine.isEnabled()) return;
+    engine.duckSfxCue("cosmic-ambience", 0.42, 0.16, 0.9, 0.8);
+    engine.playSfxCue("cosmic-impact", {
+      triggerSource: "lifecycle",
+      dedupKey: `cosmic-run-${runKey}`,
+    });
+  }, [runKey]);
+
+  const handleCosmicSilenceFade = useCallback(() => {
+    typingAudioRef.current?.fadeOutSfxCue(
+      "cosmic-ambience",
+      reducedMotion ? 0.55 : 1.15
+    );
+  }, [reducedMotion]);
+
+  const handleCosmicCleanup = useCallback(() => {
+    const engine = typingAudioRef.current;
+    if (!engine) return;
+    engine.stopSfxCue("cosmic-activation");
+    engine.stopSfxCue("cosmic-ambience");
+    engine.stopSfxCue("cosmic-impact");
+  }, []);
+
   const handlePreludeMidpointCheckpoint = useCallback(() => {
     typingAudioRef.current?.logLifecycleCheckpoint("cosmic-prelude:midpoint");
   }, []);
 
   const handleCosmicPreludeComplete = useCallback(() => {
+    handleCosmicCleanup();
     typingAudioRef.current?.logLifecycleCheckpoint("cosmic-prelude:handoff");
     setState((current) =>
       current === "cosmic-prelude" ? "opening" : current
     );
-  }, []);
+  }, [handleCosmicCleanup]);
 
   const handleSkipOpening = useCallback(() => {
     const stillInTextSequence =
@@ -930,6 +983,10 @@ export function StoryExperience() {
           reducedMotion={reducedMotion}
           onTrustedUnlock={handlePreludeTrustedUnlock}
           isAudioUnlocked={isPreludeAudioUnlocked}
+          onCosmicSequenceStart={handleCosmicSequenceStart}
+          onCosmicImpact={handleCosmicImpact}
+          onCosmicSilenceFade={handleCosmicSilenceFade}
+          onCosmicCleanup={handleCosmicCleanup}
           onMidpointCheckpoint={handlePreludeMidpointCheckpoint}
           onComplete={handleCosmicPreludeComplete}
         />

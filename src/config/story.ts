@@ -39,7 +39,7 @@ export const OPENING_SCRIPT: readonly OpeningBeat[] = [
 ];
 
 export const OPENING_INVITATION_LINE =
-  "A little touch from you, and something beautiful will bloom.";
+  "Hold for a moment, and watch something beautiful bloom.";
 
 export const BOUQUET_MESSAGE: readonly BouquetMessageLineConfig[] = [
   {
