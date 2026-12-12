@@ -93,7 +93,7 @@ export function StoryExperience() {
 
   const flowerFirstFrameReadyRef = useRef(false);
   const awaitingPrewarmTransitionRef = useRef(false);
-  const prewarmTimersRef = useRef<number[]>([]);
+  const prewarmStartedRef = useRef(false);
 
   const enterFlowerIntroIfReady = useCallback(() => {
     setPrewarmFlowerStage(true);
@@ -115,23 +115,17 @@ export function StoryExperience() {
     }
   }, []);
 
+  // Prewarm Stargazer during the post-prelude opening narrative (after Cosmic Prelude finishes)
+  // so Star A & Star B move at uninterrupted 60fps without main-thread or GPU upload stalls.
   useEffect(() => {
-    return () => {
-      for (let i = 0; i < prewarmTimersRef.current.length; i++) {
-        window.clearTimeout(prewarmTimersRef.current[i]);
-      }
-      prewarmTimersRef.current = [];
-    };
-  }, []);
-
-  // Ensure prewarm runs cleanly if entering opening directly under reducedMotion or fast path
-  useEffect(() => {
-    if (state === "opening" && !prewarmFlowerStage) {
-      void preloadStargazerSceneModule(loadStargazerScene).then(() => {
-        prewarmStargazerGeometryCpu();
-        setPrewarmFlowerStage(true);
-      });
+    if (state !== "opening" || prewarmStartedRef.current || prewarmFlowerStage) {
+      return;
     }
+    prewarmStartedRef.current = true;
+    void preloadStargazerSceneModule(loadStargazerScene).then(() => {
+      prewarmStargazerGeometryCpu();
+      setPrewarmFlowerStage(true);
+    });
   }, [state, prewarmFlowerStage]);
 
   const [flowerTargetMode, setFlowerTargetMode] = useState<"single" | "bouquet">(
@@ -863,42 +857,19 @@ export function StoryExperience() {
 
   const handleCosmicSequenceStart = useCallback(() => {
     const engine = typingAudioRef.current;
-    if (engine && engine.isEnabled()) {
-      const dedupKey = `cosmic-run-${runKey}`;
-      engine.playSfxCue("cosmic-activation", {
-        triggerSource: "cosmic-prelude",
-        isTrusted: true,
-        dedupKey,
-      });
-      engine.playSfxCue("cosmic-ambience", {
-        triggerSource: "cosmic-prelude",
-        isTrusted: true,
-        dedupKey,
-      });
-    }
-
-    // Stagger Stargazer preload & GPU warm-up cleanly during calm Acts II-III (well before Act VI birth)
-    const moduleTimer = window.setTimeout(
-      () => {
-        void preloadStargazerSceneModule(loadStargazerScene).then(() => {
-          const geoTimer = window.setTimeout(
-            () => {
-              prewarmStargazerGeometryCpu();
-              const mountTimer = window.setTimeout(
-                () => setPrewarmFlowerStage(true),
-                reducedMotion ? 80 : 650
-              );
-              prewarmTimersRef.current.push(mountTimer);
-            },
-            reducedMotion ? 60 : 320
-          );
-          prewarmTimersRef.current.push(geoTimer);
-        });
-      },
-      reducedMotion ? 120 : 1900
-    );
-    prewarmTimersRef.current.push(moduleTimer);
-  }, [runKey, reducedMotion]);
+    if (!engine || !engine.isEnabled()) return;
+    const dedupKey = `cosmic-run-${runKey}`;
+    engine.playSfxCue("cosmic-activation", {
+      triggerSource: "cosmic-prelude",
+      isTrusted: true,
+      dedupKey,
+    });
+    engine.playSfxCue("cosmic-ambience", {
+      triggerSource: "cosmic-prelude",
+      isTrusted: true,
+      dedupKey,
+    });
+  }, [runKey]);
 
   const handleCosmicImpact = useCallback(() => {
     const engine = typingAudioRef.current;
