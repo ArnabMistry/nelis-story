@@ -1076,7 +1076,7 @@ export function StoryExperience() {
       {/* Scene 1 — Opening typewriter statements & crimson name retention */}
       {isTextPhase && (
         <section
-          className="relative flex min-h-story w-full items-center justify-center story-safe-area"
+          className="relative z-20 flex min-h-story w-full items-center justify-center story-safe-area"
           aria-label="Opening prologue"
           aria-live="polite"
         >
@@ -1153,22 +1153,16 @@ export function StoryExperience() {
           key={`stargazer-stage-${runKey}`}
           aria-hidden="true"
           className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#08080C]"
+          style={{
+            opacity: !isFlowerVisible ? 0 : isDissolvingToLetter ? 0 : 1,
+            transition: isFlowerVisible
+              ? `opacity ${
+                  reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
+                }ms cubic-bezier(0.22, 1, 0.36, 1)`
+              : "none",
+          }}
         >
-          <div
-            className="absolute inset-0"
-            style={{
-              opacity: !isFlowerVisible
-                ? 0
-                : isDissolvingToLetter
-                  ? 0
-                  : 1,
-              transition: isFlowerVisible
-                ? `opacity ${
-                    reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
-                  }ms cubic-bezier(0.22, 1, 0.36, 1)`
-                : "none",
-            }}
-          >
+          <div className="absolute inset-0">
             <StargazerScene
               active={isFlowerVisible}
               targetMode={flowerTargetMode}
