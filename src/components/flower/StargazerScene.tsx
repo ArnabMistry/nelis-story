@@ -878,11 +878,15 @@ export function StargazerScene({
           cx * cy,
         ]);
 
-        const bouquetFocal = Math.min(6 / 2.15, (6 * asp) / 1.9);
+        const isDesktopViewport = width >= 1024 && height >= 640;
+        const bouquetFocal = Math.min(
+          6 / (isDesktopViewport ? 2.68 : 2.15),
+          (6 * asp) / 1.9
+        );
         const focal =
           focalSingle + (bouquetFocal - focalSingle) * bouquetShift;
 
-        const targetLift = asp > 1 ? 0.32 : 0.44;
+        const targetLift = isDesktopViewport ? 0.28 : asp > 1 ? 0.32 : 0.44;
         const bloom = smoothedLetterBloom;
         const petalOpen = isLetterBg ? 0.28 + 0.72 * easeInOutCubic(bloom) : 1.0;
         const petalSpread = isLetterBg ? 0.22 + 0.78 * easeOutCubic(windowRange(bloom, 0.12, 1.0)) : 0.0;

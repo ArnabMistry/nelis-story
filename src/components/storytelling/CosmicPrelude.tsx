@@ -652,7 +652,7 @@ export function CosmicPrelude({
       {!webglFallback && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-[220px] w-[220px] -translate-x-1/2 -translate-y-1/2 mix-blend-screen"
+          className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-[220px] w-[220px] lg:h-[256px] lg:w-[256px] -translate-x-1/2 -translate-y-1/2 mix-blend-screen"
         >
           <Orb
             colors={COSMIC_STAR_COLORS}
@@ -732,7 +732,7 @@ export function CosmicPrelude({
             : "opacity 1000ms cubic-bezier(0.22, 1, 0.36, 1), transform 1000ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
       >
-        <p className="story-subtitle-typography m-0 max-w-[32ch] text-[#F5EDE4]/70 sm:max-w-[38ch]">
+        <p className="story-subtitle-typography m-0 max-w-[32ch] text-[#F5EDE4]/70 sm:max-w-[38ch] lg:max-w-[44rem]">
           A little touch, and the stars will find each other.
         </p>
       </div>

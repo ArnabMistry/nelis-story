@@ -512,7 +512,7 @@ export function AnniversaryLetterScene({
 
       {/* Scrollable midnight anniversary letter opening cleanly near the upper viewport */}
       {letterMounted && (
-        <main className="relative z-20 mx-auto flex w-full max-w-[38rem] flex-col px-6 pt-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)] pb-[max(5rem,calc(env(safe-area-inset-bottom)+3.5rem))] sm:px-10 sm:pt-[calc(max(1rem,env(safe-area-inset-top))+4rem)]">
+        <main className="relative z-20 mx-auto flex w-full max-w-[38rem] lg:max-w-[44rem] flex-col px-6 pt-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)] pb-[max(5rem,calc(env(safe-area-inset-bottom)+3.5rem))] sm:px-10 sm:pt-[calc(max(1rem,env(safe-area-inset-top))+4rem)] lg:px-12 lg:pt-[calc(max(1.25rem,env(safe-area-inset-top))+4.25rem)] lg:pb-24">
           {/* Editorial letter dateline above the title */}
           <div className="mb-3.5 flex items-center justify-between gap-4">
             <span
@@ -563,7 +563,7 @@ export function AnniversaryLetterScene({
           >
             <p
               data-letter-signoff-text="true"
-              className="m-0 italic text-[17px] leading-[1.5] tracking-[0.02em] text-[#F5EDE4]/90 sm:text-[19px]"
+              className="m-0 italic text-[17px] leading-[1.5] tracking-[0.02em] text-[#F5EDE4]/90 sm:text-[19px] lg:text-[20px]"
               style={{
                 fontFamily: "var(--font-story-serif), Georgia, serif",
                 opacity: signOffVisible ? 1 : 0,

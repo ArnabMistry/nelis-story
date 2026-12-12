@@ -1038,7 +1038,7 @@ export function StoryExperience() {
           aria-label="Opening prologue"
           aria-live="polite"
         >
-          <div className="w-full max-w-[30ch] sm:max-w-[34ch] mx-auto">
+          <div className="w-full max-w-[30ch] sm:max-w-[34ch] lg:max-w-[46rem] xl:max-w-[50rem] mx-auto">
             {activeBeat &&
               !(state === "name-retention" && beatPhase === "dark") && (
                 <TypewriterText
@@ -1063,7 +1063,7 @@ export function StoryExperience() {
               )}
           </div>
 
-          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex items-center justify-center gap-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex items-center justify-center gap-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:pb-6">
             {!reducedMotion && (
               <button
                 type="button"

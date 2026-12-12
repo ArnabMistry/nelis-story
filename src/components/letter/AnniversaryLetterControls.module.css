@@ -26,6 +26,14 @@
   padding-left: max(1.25rem, env(safe-area-inset-left));
 }
 
+@media (min-width: 1024px) {
+  .inner {
+    max-width: 62rem;
+    padding-inline: 2.5rem;
+    padding-bottom: 0.75rem;
+  }
+}
+
 .controlBtn {
   pointer-events: auto;
   display: inline-flex;
