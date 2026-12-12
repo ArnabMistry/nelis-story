@@ -18,8 +18,8 @@ const dmSans = DM_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Strangers Until October — Neli's Story",
-  description: "A love letter in a flower garden at midnight, dedicated to Neli.",
+  title: "Strangers Until October",
+  description: "Dedicated to Neli.",
   robots: {
     index: false,
     follow: false,
