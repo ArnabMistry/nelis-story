@@ -82,7 +82,7 @@ export function AnniversaryLetterScene({
   }, [onLetterEntered]);
 
   // Monotonic progression tracking refs
-  const queuedUpToIndexRef = useRef<number>(2); // 0=title, 1=salutation, 2=opening
+  const queuedUpToIndexRef = useRef<number>(1); // 0=salutation, 1=opening
   const activeAnimatingIdxRef = useRef<number>(-1);
   const revealedSetRef = useRef<Set<string>>(new Set());
   const skippedRef = useRef(false);
@@ -219,7 +219,7 @@ export function AnniversaryLetterScene({
               ? ANIMATION_TIMING.openingFormationMs
               : section.kind === "signoff"
                 ? ANIMATION_TIMING.signoffFormationMs
-                : Math.min(3400, Math.max(1500, section.text.length * 9));
+                : Math.min(4800, Math.max(1500, section.text.length * 7));
 
       const holdBeforeSettleMs = isHero
         ? ANIMATION_TIMING.handwritingSettleHoldMs
@@ -256,7 +256,7 @@ export function AnniversaryLetterScene({
 
     let nextIdx = -1;
     for (
-      let i = 3;
+      let i = 2;
       i <= Math.min(queuedUpToIndexRef.current, sections.length - 1);
       i++
     ) {
@@ -288,7 +288,7 @@ export function AnniversaryLetterScene({
     destroyedRef.current = false;
     skippedRef.current = false;
     revealedSetRef.current = new Set();
-    queuedUpToIndexRef.current = 2;
+    queuedUpToIndexRef.current = 1;
     activeAnimatingIdxRef.current = -1;
     writingAudioStartedRef.current = false;
     writingAudioEndedRef.current = false;
@@ -356,26 +356,22 @@ export function AnniversaryLetterScene({
         onWritingProgressRef.current?.(0);
       }
 
-      // 1. Title: "two months of us ♡"
+      // 1. Salutation ("My nelicat,")
       revealSectionAt(0, () => {
         if (destroyedRef.current || skippedRef.current) return;
-        // 2. Salutation: "to my babee,"
+        // 2. Opening paragraph
         revealSectionAt(1, () => {
           if (destroyedRef.current || skippedRef.current) return;
-          // 3. Opening: "happy two months, my love."
-          revealSectionAt(2, () => {
+          // Brief emotional beat before writing subsequent paragraphs & enabling scroll queue
+          pendingTimerRef.current = window.setTimeout(() => {
             if (destroyedRef.current || skippedRef.current) return;
-            // Brief emotional beat before writing Paragraph 2 and enabling scroll queue
-            pendingTimerRef.current = window.setTimeout(() => {
-              if (destroyedRef.current || skippedRef.current) return;
-              queuedUpToIndexRef.current = Math.max(
-                queuedUpToIndexRef.current,
-                3
-              );
-              setProgressiveReady(true);
-              pumpQueueRef.current();
-            }, 260);
-          });
+            queuedUpToIndexRef.current = Math.max(
+              queuedUpToIndexRef.current,
+              2
+            );
+            setProgressiveReady(true);
+            pumpQueueRef.current();
+          }, 260);
         });
       });
     };
@@ -504,7 +500,7 @@ export function AnniversaryLetterScene({
       }
     );
 
-    for (let i = 3; i < sections.length; i++) {
+    for (let i = 2; i < sections.length; i++) {
       const node = sectionNodesRef.current[sections[i].id];
       if (node) observer.observe(node);
     }
@@ -600,7 +596,9 @@ export function AnniversaryLetterScene({
               className="story-meta-label transition-opacity duration-700"
               style={{
                 opacity:
-                  revealedIds.has("letter-title") || revealSkipped ? 0.88 : 0,
+                  revealedIds.has(sections[0]?.id ?? "") || revealSkipped
+                    ? 0.88
+                    : 0,
               }}
             >
               {ANNIVERSARY_LETTER.metaLabel}

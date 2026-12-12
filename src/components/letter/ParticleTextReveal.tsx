@@ -93,7 +93,7 @@ export function ParticleTextReveal({
       <p
         ref={setNodeRef}
         data-section-id={section.id}
-        className="letter-salutation-typography m-0 mt-7 opacity-0 sm:mt-8"
+        className="letter-salutation-typography m-0 mt-1 opacity-0 sm:mt-1.5"
       >
         {renderTextWithAccent(section.text, section.accent)}
       </p>
