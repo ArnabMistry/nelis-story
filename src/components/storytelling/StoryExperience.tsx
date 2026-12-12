@@ -16,6 +16,11 @@ import {
   segmentGraphemes,
 } from "@/lib/animation/typewriter";
 import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion";
+import {
+  markStargazerSceneVisible,
+  preloadStargazerSceneModule,
+  prewarmStargazerGeometryCpu,
+} from "@/lib/flower/stargazerPrewarm";
 import { TypingAudioEngine } from "@/lib/audio/typingAudioEngine";
 import {
   readStoredSoundEnabled,
@@ -39,10 +44,17 @@ import type {
 } from "@/types/story";
 import { TypewriterText } from "./TypewriterText";
 
+const loadStargazerScene = () => import("@/components/flower/StargazerScene");
+
 const StargazerScene = dynamic(
   () =>
-    import("@/components/flower/StargazerScene").then(
-      (mod) => mod.StargazerScene
+    preloadStargazerSceneModule(loadStargazerScene).then(
+      (mod) =>
+        (
+          mod as {
+            StargazerScene: typeof import("@/components/flower/StargazerScene").StargazerScene;
+          }
+        ).StargazerScene
     ),
   { ssr: false }
 );
@@ -71,11 +83,55 @@ export function StoryExperience() {
   const [letterRunKey, setLetterRunKey] = useState(0);
 
   const [glowVisible, setGlowVisible] = useState(false);
+  const [prewarmFlowerStage, setPrewarmFlowerStage] = useState(false);
   const [flowerReady, setFlowerReady] = useState(false);
   const [awaitingAwakening, setAwaitingAwakening] = useState(true);
   const [showInvitationLine, setShowInvitationLine] = useState(false);
   const [hasInteractedWithFlower, setHasInteractedWithFlower] = useState(false);
   const [isCharging, setIsCharging] = useState(false);
+
+  const flowerFirstFrameReadyRef = useRef(false);
+  const awaitingPrewarmTransitionRef = useRef(false);
+  const prewarmTimersRef = useRef<number[]>([]);
+
+  const enterFlowerIntroIfReady = useCallback(() => {
+    setPrewarmFlowerStage(true);
+    if (flowerFirstFrameReadyRef.current) {
+      awaitingPrewarmTransitionRef.current = false;
+      markStargazerSceneVisible();
+      setState("flower-intro");
+    } else {
+      awaitingPrewarmTransitionRef.current = true;
+    }
+  }, []);
+
+  const handleFlowerFirstValidFrame = useCallback(() => {
+    flowerFirstFrameReadyRef.current = true;
+    if (awaitingPrewarmTransitionRef.current) {
+      awaitingPrewarmTransitionRef.current = false;
+      markStargazerSceneVisible();
+      setState("flower-intro");
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (let i = 0; i < prewarmTimersRef.current.length; i++) {
+        window.clearTimeout(prewarmTimersRef.current[i]);
+      }
+      prewarmTimersRef.current = [];
+    };
+  }, []);
+
+  // Ensure prewarm runs cleanly if entering opening directly under reducedMotion or fast path
+  useEffect(() => {
+    if (state === "opening" && !prewarmFlowerStage) {
+      void preloadStargazerSceneModule(loadStargazerScene).then(() => {
+        prewarmStargazerGeometryCpu();
+        setPrewarmFlowerStage(true);
+      });
+    }
+  }, [state, prewarmFlowerStage]);
 
   const [flowerTargetMode, setFlowerTargetMode] = useState<"single" | "bouquet">(
     "single"
@@ -468,7 +524,7 @@ export function StoryExperience() {
 
       if (beatPhase === "dark") {
         const timer = window.setTimeout(() => {
-          setState("flower-intro");
+          enterFlowerIntroIfReady();
         }, preFlowerMs);
         return () => window.clearTimeout(timer);
       }
@@ -493,6 +549,7 @@ export function StoryExperience() {
     activeBeat,
     beatPhase,
     charsPerSecond,
+    enterFlowerIntroIfReady,
     graphemes,
     reducedMotion,
     revealedCount,
@@ -819,19 +876,42 @@ export function StoryExperience() {
 
   const handleCosmicSequenceStart = useCallback(() => {
     const engine = typingAudioRef.current;
-    if (!engine || !engine.isEnabled()) return;
-    const dedupKey = `cosmic-run-${runKey}`;
-    engine.playSfxCue("cosmic-activation", {
-      triggerSource: "cosmic-prelude",
-      isTrusted: true,
-      dedupKey,
-    });
-    engine.playSfxCue("cosmic-ambience", {
-      triggerSource: "cosmic-prelude",
-      isTrusted: true,
-      dedupKey,
-    });
-  }, [runKey]);
+    if (engine && engine.isEnabled()) {
+      const dedupKey = `cosmic-run-${runKey}`;
+      engine.playSfxCue("cosmic-activation", {
+        triggerSource: "cosmic-prelude",
+        isTrusted: true,
+        dedupKey,
+      });
+      engine.playSfxCue("cosmic-ambience", {
+        triggerSource: "cosmic-prelude",
+        isTrusted: true,
+        dedupKey,
+      });
+    }
+
+    // Stagger Stargazer preload & GPU warm-up cleanly during calm Acts II-III (well before Act VI birth)
+    const moduleTimer = window.setTimeout(
+      () => {
+        void preloadStargazerSceneModule(loadStargazerScene).then(() => {
+          const geoTimer = window.setTimeout(
+            () => {
+              prewarmStargazerGeometryCpu();
+              const mountTimer = window.setTimeout(
+                () => setPrewarmFlowerStage(true),
+                reducedMotion ? 80 : 650
+              );
+              prewarmTimersRef.current.push(mountTimer);
+            },
+            reducedMotion ? 60 : 320
+          );
+          prewarmTimersRef.current.push(geoTimer);
+        });
+      },
+      reducedMotion ? 120 : 1900
+    );
+    prewarmTimersRef.current.push(moduleTimer);
+  }, [runKey, reducedMotion]);
 
   const handleCosmicImpact = useCallback(() => {
     const engine = typingAudioRef.current;
@@ -892,7 +972,6 @@ export function StoryExperience() {
       clientY: 0,
       keyboardTriggerCount: 0,
     };
-    setState("flower-intro");
     setRevealedCount(0);
     setBeatPhase("dark");
     setGlowVisible(false);
@@ -904,7 +983,8 @@ export function StoryExperience() {
     setFlowerTargetMode("single");
     setFlowerInteractionState("single");
     setBouquetMessageActive(false);
-  }, [state]);
+    enterFlowerIntroIfReady();
+  }, [state, enterFlowerIntroIfReady]);
 
   const handleReplay = useCallback(() => {
     // Scope Replay strictly to the Anniversary Letter experience without restarting earlier scenes
@@ -937,9 +1017,10 @@ export function StoryExperience() {
     beatPhase === "dissolving";
 
   const isLetterActive = state === "firework" || state === "anniversary-letter";
-  const shouldMountFlower = !isPreludePhase && !isTextPhase;
+  const isFlowerVisible = !isPreludePhase && !isTextPhase;
+  const shouldMountFlower = prewarmFlowerStage || isFlowerVisible;
   const shouldMountInteractiveFlowerUI =
-    !isPreludePhase && !isTextPhase && !isLetterActive;
+    isFlowerVisible && !isLetterActive;
   const isDissolvingToLetter = state === "heart-journey";
 
   const canInteractWithFlower =
@@ -1066,7 +1147,7 @@ export function StoryExperience() {
         </section>
       )}
 
-      {/* Persistent single WebGL Stargazer pipeline across flower, dissolve, and letter-background */}
+      {/* Persistent single WebGL Stargazer pipeline (prewarmed during Prelude, reused across flower -> dissolve -> letter) */}
       {shouldMountFlower && (
         <div
           key={`stargazer-stage-${runKey}`}
@@ -1076,18 +1157,20 @@ export function StoryExperience() {
           <div
             className="absolute inset-0"
             style={{
-              opacity: isDissolvingToLetter
+              opacity: !isFlowerVisible
                 ? 0
-                : isLetterActive
-                  ? 1
+                : isDissolvingToLetter
+                  ? 0
                   : 1,
-              transition: `opacity ${
-                reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
-              }ms cubic-bezier(0.22, 1, 0.36, 1)`,
+              transition: isFlowerVisible
+                ? `opacity ${
+                    reducedMotion ? 450 : ANIMATION_TIMING.sparkLaunchMs
+                  }ms cubic-bezier(0.22, 1, 0.36, 1)`
+                : "none",
             }}
           >
             <StargazerScene
-              active={shouldMountFlower}
+              active={isFlowerVisible}
               targetMode={flowerTargetMode}
               awaitingAwakening={awaitingAwakening}
               pointerInputRef={pointerInputRef}
@@ -1099,6 +1182,8 @@ export function StoryExperience() {
                     : "interactive"
               }
               letterBloomRef={letterBloomRef}
+              onFirstValidFrame={handleFlowerFirstValidFrame}
+              onWebglUnavailable={handleFlowerFirstValidFrame}
               onInitialReady={handleFlowerInitialReady}
               onHoldCommitted={handleHoldCommitted}
               onAwakeningTriggered={handleAwakeningTriggered}

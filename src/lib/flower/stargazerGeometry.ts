@@ -748,3 +748,38 @@ export function generateStargazerBouquetBuffers(
     flowers,
   };
 }
+
+const cachedGeometryByDensity: Partial<
+  Record<StargazerDensity, StargazerBouquetBuffers>
+> = {};
+
+/**
+ * Returns cached procedural Stargazer buffers for `density`, computing them once
+ * during prewarm so scene mount never stalls rebuilding identical vertices.
+ */
+export function getCachedStargazerBouquetBuffers(
+  density: StargazerDensity = "standard"
+): StargazerBouquetBuffers {
+  const existing = cachedGeometryByDensity[density];
+  if (existing) {
+    return existing;
+  }
+  const built = generateStargazerBouquetBuffers(density);
+  cachedGeometryByDensity[density] = built;
+  return built;
+}
+
+export function detectStargazerDensity(): StargazerDensity {
+  if (typeof window === "undefined") return "standard";
+  const isCompactDevice =
+    window.innerWidth < 520 ||
+    (typeof navigator !== "undefined" &&
+      typeof navigator.hardwareConcurrency === "number" &&
+      navigator.hardwareConcurrency <= 4);
+  return isCompactDevice ? "compact" : "standard";
+}
+
+export function clearCachedStargazerBouquetBuffers(): void {
+  delete cachedGeometryByDensity.compact;
+  delete cachedGeometryByDensity.standard;
+}

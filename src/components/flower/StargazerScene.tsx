@@ -6,15 +6,18 @@ import { usePrefersReducedMotion } from "@/lib/animation/usePrefersReducedMotion
 import { AwakeningRenderer } from "@/lib/flower/awakeningRenderer";
 import { AwakeningStateController } from "@/lib/flower/awakeningState";
 import {
-  generateStargazerBouquetBuffers,
-  type StargazerDensity,
+  detectStargazerDensity,
+  getCachedStargazerBouquetBuffers,
 } from "@/lib/flower/stargazerGeometry";
+import {
+  getStargazerPerfMetrics,
+  recordStargazerPerfPatch,
+} from "@/lib/flower/stargazerPrewarm";
 import {
   STARGAZER_FRAGMENT_SHADER,
   STARGAZER_VERTEX_SHADER,
 } from "@/lib/flower/stargazerShaders";
 import type { FlowerInteractionState } from "@/types/story";
-import { FlowerFallback } from "./FlowerFallback";
 
 export interface AwakeningPointerInput {
   isHolding: boolean;
@@ -62,6 +65,10 @@ interface StargazerSceneProps {
   sceneMode?: StargazerSceneMode;
   /** Normalized scroll-driven bloom target (0..1) read smoothly when in letter-background mode. */
   letterBloomRef?: MutableRefObject<number>;
+  /** Fired once right after the real WebGL flower produces its first valid rendered frame. */
+  onFirstValidFrame?: () => void;
+  /** Fired if WebGL is genuinely unavailable or unrecoverably lost (never substitutes SVG). */
+  onWebglUnavailable?: () => void;
   /** Fired once when the initial solitary Stargazer has fully materialized. */
   onInitialReady?: () => void;
   /** Fired when the one-time invitation demonstration finishes. */
@@ -100,7 +107,8 @@ function easeInOutCubic(x: number): number {
 function compileShader(
   gl: WebGLRenderingContext,
   type: number,
-  source: string
+  source: string,
+  deferStatusCheck = false
 ): WebGLShader {
   const shader = gl.createShader(type);
   if (!shader) {
@@ -108,7 +116,7 @@ function compileShader(
   }
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+  if (!deferStatusCheck && !gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
     const info = gl.getShaderInfoLog(shader) || "Shader compilation failed";
     gl.deleteShader(shader);
     throw new Error(info);
@@ -137,6 +145,8 @@ export function StargazerScene({
   pointerInputRef,
   sceneMode = "interactive",
   letterBloomRef,
+  onFirstValidFrame,
+  onWebglUnavailable,
   onInitialReady,
   onInvitationComplete,
   onHoldCommitted,
@@ -152,6 +162,8 @@ export function StargazerScene({
   const letterBloomPropRef = useRef(letterBloomRef);
   const touchImpulseRef = useRef(0);
 
+  const onFirstValidFrameRef = useRef(onFirstValidFrame);
+  const onWebglUnavailableRef = useRef(onWebglUnavailable);
   const onInitialReadyRef = useRef(onInitialReady);
   const onInvitationCompleteRef = useRef(onInvitationComplete);
   const onHoldCommittedRef = useRef(onHoldCommitted);
@@ -162,6 +174,7 @@ export function StargazerScene({
   const reducedMotion = usePrefersReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [contextRestoreCount, setContextRestoreCount] = useState(0);
 
   const scheduleRedrawRef = useRef<(() => void) | null>(null);
 
@@ -192,6 +205,14 @@ export function StargazerScene({
   }, [letterBloomRef]);
 
   useEffect(() => {
+    onFirstValidFrameRef.current = onFirstValidFrame;
+  }, [onFirstValidFrame]);
+
+  useEffect(() => {
+    onWebglUnavailableRef.current = onWebglUnavailable;
+  }, [onWebglUnavailable]);
+
+  useEffect(() => {
     onInitialReadyRef.current = onInitialReady;
   }, [onInitialReady]);
 
@@ -220,79 +241,11 @@ export function StargazerScene({
     scheduleRedrawRef.current?.();
   }, [reducedMotion]);
 
-  // Fallback lifecycle handling when WebGL is unavailable
+  // Report explicit unavailability only when WebGL genuinely cannot run (zero SVG fallback)
   useEffect(() => {
     if (!webglFailed || !active) return;
-    const readyTimer = window.setTimeout(
-      () => onInitialReadyRef.current?.(),
-      reducedMotion ? 350 : ANIMATION_TIMING.flowerRevealMs
-    );
-    return () => window.clearTimeout(readyTimer);
-  }, [active, reducedMotion, webglFailed]);
-
-  useEffect(() => {
-    if (!webglFailed || !awaitingAwakening) return;
-
-    let holdTimer = 0;
-    const startHold = () => {
-      if (holdTimer) return;
-      onChargingChangeRef.current?.(true);
-      holdTimer = window.setTimeout(
-        () => {
-          holdTimer = 0;
-          onHoldCommittedRef.current?.();
-          onInvitationCompleteRef.current?.();
-          onAwakeningTriggeredRef.current?.();
-        },
-        reducedMotion ? 450 : ANIMATION_TIMING.touchHoldDurationMs
-      );
-    };
-
-    const cancelHold = () => {
-      if (holdTimer) {
-        window.clearTimeout(holdTimer);
-        holdTimer = 0;
-        onChargingChangeRef.current?.(false);
-      }
-    };
-
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" || e.key === " ") {
-        onHoldCommittedRef.current?.();
-        onInvitationCompleteRef.current?.();
-        onAwakeningTriggeredRef.current?.();
-      }
-    };
-
-    window.addEventListener("pointerdown", startHold, { passive: true });
-    window.addEventListener("pointerup", cancelHold, { passive: true });
-    window.addEventListener("pointercancel", cancelHold, { passive: true });
-    window.addEventListener("keydown", handleKey);
-
-    return () => {
-      if (holdTimer) window.clearTimeout(holdTimer);
-      window.removeEventListener("pointerdown", startHold);
-      window.removeEventListener("pointerup", cancelHold);
-      window.removeEventListener("pointercancel", cancelHold);
-      window.removeEventListener("keydown", handleKey);
-    };
-  }, [awaitingAwakening, reducedMotion, webglFailed]);
-
-  useEffect(() => {
-    if (!webglFailed || awaitingAwakening) return;
-    if (targetMode === "bouquet") {
-      const t = window.setTimeout(
-        () => onInteractionStateChangeRef.current?.("bouquet"),
-        reducedMotion ? 400 : 3000
-      );
-      return () => window.clearTimeout(t);
-    }
-    const t = window.setTimeout(
-      () => onInteractionStateChangeRef.current?.("single"),
-      reducedMotion ? 350 : 2100
-    );
-    return () => window.clearTimeout(t);
-  }, [awaitingAwakening, reducedMotion, targetMode, webglFailed]);
+    onWebglUnavailableRef.current?.();
+  }, [active, webglFailed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -300,6 +253,13 @@ export function StargazerScene({
       return;
     }
     const targetCanvas: HTMLCanvasElement = canvas;
+
+    recordStargazerPerfPatch({
+      rendererInitStartMs: performance.now(),
+      rendererInitialized: false,
+      shadersReady: false,
+      firstValidFrame: false,
+    });
 
     let gl: WebGLRenderingContext | null = null;
     try {
@@ -320,12 +280,28 @@ export function StargazerScene({
     }
 
     if (!gl) {
+      recordStargazerPerfPatch({ webglUnavailable: true });
+      onWebglUnavailableRef.current?.();
       const id = window.setTimeout(() => setWebglFailed(true), 0);
       return () => window.clearTimeout(id);
     }
 
     const context = gl;
+    recordStargazerPerfPatch({
+      webglContextCount: getStargazerPerfMetrics().webglContextCount + 1,
+      reusedSameCanvasAndRenderer: true,
+      webglUnavailable: false,
+    });
+
+    const parallelCompileExt = context.getExtension(
+      "KHR_parallel_shader_compile"
+    ) as { COMPLETION_STATUS_KHR: number } | null;
+    recordStargazerPerfPatch({
+      parallelShaderCompileSupported: Boolean(parallelCompileExt),
+    });
+
     let rafId = 0;
+    let compilePollRafId = 0;
     let disposed = false;
 
     let vs: WebGLShader | null = null;
@@ -335,8 +311,15 @@ export function StargazerScene({
     let hairBuf: { buffer: WebGLBuffer; count: number } | null = null;
     let connBuf: { buffer: WebGLBuffer; count: number } | null = null;
     let awakeningRenderer: AwakeningRenderer | null = null;
+    let firstValidFrameDrawn = false;
+    let enteredActiveVisuals = false;
+    let cleanupInnerListeners: (() => void) | null = null;
 
     const cleanupResources = () => {
+      if (compilePollRafId) {
+        window.cancelAnimationFrame(compilePollRafId);
+        compilePollRafId = 0;
+      }
       if (rafId) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -347,38 +330,66 @@ export function StargazerScene({
       if (ptsBuf) context.deleteBuffer(ptsBuf.buffer);
       if (hairBuf) context.deleteBuffer(hairBuf.buffer);
       if (connBuf) context.deleteBuffer(connBuf.buffer);
+      ptsBuf = null;
+      hairBuf = null;
+      connBuf = null;
       if (program) context.deleteProgram(program);
       if (vs) context.deleteShader(vs);
       if (fs) context.deleteShader(fs);
+      program = null;
+      vs = null;
+      fs = null;
     };
 
     try {
+      const deferCompileCheck = Boolean(parallelCompileExt);
       vs = compileShader(
         context,
         context.VERTEX_SHADER,
-        STARGAZER_VERTEX_SHADER
+        STARGAZER_VERTEX_SHADER,
+        deferCompileCheck
       );
       fs = compileShader(
         context,
         context.FRAGMENT_SHADER,
-        STARGAZER_FRAGMENT_SHADER
+        STARGAZER_FRAGMENT_SHADER,
+        deferCompileCheck
       );
 
       program = context.createProgram();
       if (!program) {
         throw new Error("Unable to allocate WebGL program.");
       }
-      context.attachShader(program, vs);
-      context.attachShader(program, fs);
-      context.linkProgram(program);
+      const pendingProgram = program;
+      context.attachShader(pendingProgram, vs);
+      context.attachShader(pendingProgram, fs);
+      context.linkProgram(pendingProgram);
 
-      if (!context.getProgramParameter(program, context.LINK_STATUS)) {
-        throw new Error(
-          context.getProgramInfoLog(program) || "Program link failed"
-        );
-      }
+      const finishProgramSetup = () => {
+        if (disposed || context.isContextLost()) return;
+        try {
+          if (vs && !context.getShaderParameter(vs, context.COMPILE_STATUS)) {
+            throw new Error(
+              context.getShaderInfoLog(vs) || "Vertex shader compilation failed"
+            );
+          }
+          if (fs && !context.getShaderParameter(fs, context.COMPILE_STATUS)) {
+            throw new Error(
+              context.getShaderInfoLog(fs) || "Fragment shader compilation failed"
+            );
+          }
+          if (!context.getProgramParameter(pendingProgram, context.LINK_STATUS)) {
+            throw new Error(
+              context.getProgramInfoLog(pendingProgram) || "Program link failed"
+            );
+          }
 
-      const flowerProgram = program;
+          recordStargazerPerfPatch({
+            shaderCompileCompleteMs: performance.now(),
+            shadersReady: true,
+          });
+
+      const flowerProgram = pendingProgram;
       context.useProgram(flowerProgram);
 
       const attribs = {
@@ -461,11 +472,9 @@ export function StargazerScene({
         window.innerWidth < 520 ||
         (typeof navigator.hardwareConcurrency === "number" &&
           navigator.hardwareConcurrency <= 4);
-      const density: StargazerDensity = isCompactDevice
-        ? "compact"
-        : "standard";
+      const density = detectStargazerDensity();
 
-      const geometry = generateStargazerBouquetBuffers(density);
+      const geometry = getCachedStargazerBouquetBuffers(density);
       ptsBuf = createBuffer(context, geometry.points, geometry.pointCount);
       hairBuf = createBuffer(context, geometry.hairs, geometry.hairCount);
       connBuf = createBuffer(
@@ -486,6 +495,14 @@ export function StargazerScene({
       context.uniform3fv(uniforms.uAxis3, geometry.flowers[3].axis);
 
       awakeningRenderer = new AwakeningRenderer(context);
+
+      const readyNow = performance.now();
+      recordStargazerPerfPatch({
+        geometryUploadCompleteMs: readyNow,
+        rendererInitCompleteMs: readyNow,
+        flowerGeometryReady: true,
+        rendererInitialized: true,
+      });
 
       const bindAttributes = (buffer: WebGLBuffer) => {
         context.bindBuffer(context.ARRAY_BUFFER, buffer);
@@ -559,6 +576,9 @@ export function StargazerScene({
 
       const scheduleDraw = () => {
         if (!disposed && !rafId && !document.hidden) {
+          if (!activeRef.current && firstValidFrameDrawn) {
+            return;
+          }
           lastNow = performance.now();
           rafId = window.requestAnimationFrame(renderFrame);
         }
@@ -585,6 +605,7 @@ export function StargazerScene({
 
       const pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false };
       const updatePointerFromEvent = (e: PointerEvent) => {
+        if (!activeRef.current) return;
         if (e.type === "pointerdown") {
           scheduleDraw();
         }
@@ -618,19 +639,16 @@ export function StargazerScene({
         passive: true,
       });
 
-      const handleContextLost = (event: Event) => {
-        event.preventDefault();
-        cleanupResources();
-        if (!disposed) {
-          setWebglFailed(true);
-        }
-      };
-      targetCanvas.addEventListener("webglcontextlost", handleContextLost);
-
       function renderFrame(now: number) {
         if (disposed) return;
 
         if (document.hidden) {
+          rafId = 0;
+          return;
+        }
+
+        const isWarmupPass = !activeRef.current && !firstValidFrameDrawn;
+        if (!activeRef.current && firstValidFrameDrawn) {
           rafId = 0;
           return;
         }
@@ -657,6 +675,11 @@ export function StargazerScene({
         }
 
         if (activeRef.current) {
+          if (!enteredActiveVisuals) {
+            enteredActiveVisuals = true;
+            // Start visibly materialized on frame 0 without waiting through another delay
+            revealProgress = Math.max(revealProgress, isReduced ? 1 : 0.24);
+          }
           if (isReduced) {
             revealProgress = 1;
           } else {
@@ -667,7 +690,7 @@ export function StargazerScene({
           }
         }
 
-        if (!isLetterBg && revealProgress >= 1 && !reportedInitialReady) {
+        if (activeRef.current && !isLetterBg && revealProgress >= 1 && !reportedInitialReady) {
           reportedInitialReady = true;
           onInitialReadyRef.current?.();
         }
@@ -680,56 +703,58 @@ export function StargazerScene({
         const flowerCenterNdcX = (motion * pointer.x * 0.045 * focalSingle) / Math.max(0.2, asp) / 6;
         const flowerCenterNdcY = (motion * -pointer.y * 0.035 * focalSingle) / 6;
 
-        // 1. Update exact pointer NDC when holding
-        if (awaitingAwakeningRef.current && !awakeningState.committed && input.isHolding) {
-          const rect = targetCanvas.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            const targetX = clamp01((input.clientX - rect.left) / rect.width) * 2 - 1;
-            const targetY = 1 - clamp01((input.clientY - rect.top) / rect.height) * 2;
-            const follow = awakeningState.touchAlpha < 0.05 ? 1 : 0.24;
-            touchNdcX += (targetX - touchNdcX) * follow;
-            touchNdcY += (targetY - touchNdcY) * follow;
+        // 1. Update exact pointer NDC & awakening steps only once scene is active (zero warm-up trigger)
+        if (activeRef.current) {
+          if (awaitingAwakeningRef.current && !awakeningState.committed && input.isHolding) {
+            const rect = targetCanvas.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const targetX = clamp01((input.clientX - rect.left) / rect.width) * 2 - 1;
+              const targetY = 1 - clamp01((input.clientY - rect.top) / rect.height) * 2;
+              const follow = awakeningState.touchAlpha < 0.05 ? 1 : 0.24;
+              touchNdcX += (targetX - touchNdcX) * follow;
+              touchNdcY += (targetY - touchNdcY) * follow;
+            }
           }
-        }
 
-        // 2. Keyboard activation preserves accessible immediate commit
-        if (input.keyboardTriggerCount !== seenKeyboardTrigger) {
-          seenKeyboardTrigger = input.keyboardTriggerCount;
-          if (awaitingAwakeningRef.current && !awakeningState.committed) {
-            touchNdcX = (0.56 * focalSingle) / Math.max(0.2, asp) / 6;
-            touchNdcY = (-0.96 * focalSingle) / 6;
-            awakeningState.touchNdcX = touchNdcX;
-            awakeningState.touchNdcY = touchNdcY;
-            awakeningState.commitImmediate(flowerCenterNdcX, flowerCenterNdcY);
+          // 2. Keyboard activation preserves accessible immediate commit
+          if (input.keyboardTriggerCount !== seenKeyboardTrigger) {
+            seenKeyboardTrigger = input.keyboardTriggerCount;
+            if (awaitingAwakeningRef.current && !awakeningState.committed) {
+              touchNdcX = (0.56 * focalSingle) / Math.max(0.2, asp) / 6;
+              touchNdcY = (-0.96 * focalSingle) / 6;
+              awakeningState.touchNdcX = touchNdcX;
+              awakeningState.touchNdcY = touchNdcY;
+              awakeningState.commitImmediate(flowerCenterNdcX, flowerCenterNdcY);
+            }
           }
-        }
 
-        // 3. Step unified Wandering Spark + 5-Stage Progressive Hold + Early Release dissolution
-        awakeningState.step({
-          dtSec: dt,
-          timeSec: t,
-          aspect: asp,
-          isReady: reportedInitialReady,
-          awaitingAwakening: awaitingAwakeningRef.current,
-          isLetterBg,
-          reducedMotion: isReduced,
-          isHolding: input.isHolding,
-          touchNdcX,
-          touchNdcY,
-          flowerX: flowerCenterNdcX,
-          flowerY: flowerCenterNdcY,
-        });
+          // 3. Step unified Wandering Spark + 5-Stage Progressive Hold + Early Release dissolution
+          awakeningState.step({
+            dtSec: dt,
+            timeSec: t,
+            aspect: asp,
+            isReady: reportedInitialReady,
+            awaitingAwakening: awaitingAwakeningRef.current,
+            isLetterBg,
+            reducedMotion: isReduced,
+            isHolding: input.isHolding,
+            touchNdcX,
+            touchNdcY,
+            flowerX: flowerCenterNdcX,
+            flowerY: flowerCenterNdcY,
+          });
 
-        if (awakeningState.chargingActive !== lastChargingState) {
-          lastChargingState = awakeningState.chargingActive;
-          onChargingChangeRef.current?.(awakeningState.chargingActive);
-        }
-        if (awakeningState.justCommitted) {
-          onHoldCommittedRef.current?.();
-          onInvitationCompleteRef.current?.();
-        }
-        if (awakeningState.justSignaledBouquet) {
-          onAwakeningTriggeredRef.current?.();
+          if (awakeningState.chargingActive !== lastChargingState) {
+            lastChargingState = awakeningState.chargingActive;
+            onChargingChangeRef.current?.(awakeningState.chargingActive);
+          }
+          if (awakeningState.justCommitted) {
+            onHoldCommittedRef.current?.();
+            onInvitationCompleteRef.current?.();
+          }
+          if (awakeningState.justSignaledBouquet) {
+            onAwakeningTriggeredRef.current?.();
+          }
         }
 
         const awakenIntensity = awakeningState.awakenIntensity;
@@ -791,7 +816,7 @@ export function StargazerScene({
           onInteractionStateChangeRef.current?.(nextInteractionState);
         }
 
-        const reveal0 = easeOutCubic(revealProgress);
+        const reveal0 = isWarmupPass ? 1.0 : easeOutCubic(revealProgress);
         const tp = transformProgress;
 
         const touchPulse = Math.sin(touchImpulseRef.current * Math.PI);
@@ -993,7 +1018,16 @@ export function StargazerScene({
           });
         }
 
-        if (typeof window !== "undefined" && (now - lastTelemetryAtMs >= 40 || awakeningState.justCommitted)) {
+        if (!firstValidFrameDrawn) {
+          firstValidFrameDrawn = true;
+          recordStargazerPerfPatch({
+            firstValidFrameMs: performance.now(),
+            firstValidFrame: true,
+          });
+          onFirstValidFrameRef.current?.();
+        }
+
+        if (activeRef.current && typeof window !== "undefined" && (now - lastTelemetryAtMs >= 40 || awakeningState.justCommitted)) {
           lastTelemetryAtMs = now;
           (window as AwakeningDebugWindow).__STARGAZER_AWAKENING__ = {
             sparkActive: awakeningState.sparkActive,
@@ -1011,6 +1045,12 @@ export function StargazerScene({
             energyTransferProgress: awakeningState.energyTransferProgress,
             transformProgress,
           };
+        }
+
+        // Pause hidden warm-up loop right after producing the 1st valid WebGL flower frame
+        if (!activeRef.current) {
+          rafId = 0;
+          return;
         }
 
         const settledReduced =
@@ -1057,8 +1097,7 @@ export function StargazerScene({
 
       scheduleDraw();
 
-      return () => {
-        disposed = true;
+      cleanupInnerListeners = () => {
         window.removeEventListener("resize", handleResize);
         window.removeEventListener("scroll", handleLetterScrollRedraw);
         window.removeEventListener("nelis:letter-scroll", handleLetterScrollRedraw);
@@ -1068,53 +1107,110 @@ export function StargazerScene({
         window.removeEventListener("pointercancel", handlePointerLeave);
         document.removeEventListener("pointerleave", handlePointerLeave);
         document.removeEventListener("visibilitychange", handleVisibilityChange);
-        targetCanvas.removeEventListener("webglcontextlost", handleContextLost);
         resizeObserver?.disconnect();
+      };
+        } catch {
+          cleanupResources();
+          if (!disposed) {
+            recordStargazerPerfPatch({ webglUnavailable: true });
+            onWebglUnavailableRef.current?.();
+            window.setTimeout(() => setWebglFailed(true), 0);
+          }
+        }
+      };
+
+      const handleContextLost = (event: Event) => {
+        event.preventDefault();
+        cleanupInnerListeners?.();
+        cleanupInnerListeners = null;
+        cleanupResources();
+        if (!disposed) {
+          recordStargazerPerfPatch({
+            webglUnavailable: true,
+            rendererInitialized: false,
+            firstValidFrame: false,
+          });
+          onWebglUnavailableRef.current?.();
+          setWebglFailed(true);
+        }
+      };
+      const handleContextRestored = () => {
+        if (disposed) return;
+        recordStargazerPerfPatch({ webglUnavailable: false });
+        setWebglFailed(false);
+        setContextRestoreCount((count) => count + 1);
+      };
+      targetCanvas.addEventListener("webglcontextlost", handleContextLost);
+      targetCanvas.addEventListener("webglcontextrestored", handleContextRestored);
+
+      if (parallelCompileExt) {
+        const pollCompile = () => {
+          if (disposed || context.isContextLost()) return;
+          if (
+            context.getProgramParameter(
+              pendingProgram,
+              parallelCompileExt.COMPLETION_STATUS_KHR
+            )
+          ) {
+            compilePollRafId = 0;
+            finishProgramSetup();
+          } else {
+            compilePollRafId = window.requestAnimationFrame(pollCompile);
+          }
+        };
+        compilePollRafId = window.requestAnimationFrame(pollCompile);
+      } else {
+        finishProgramSetup();
+      }
+
+      return () => {
+        disposed = true;
+        cleanupInnerListeners?.();
+        targetCanvas.removeEventListener("webglcontextlost", handleContextLost);
+        targetCanvas.removeEventListener(
+          "webglcontextrestored",
+          handleContextRestored
+        );
         cleanupResources();
       };
     } catch {
       cleanupResources();
-      const id = window.setTimeout(() => setWebglFailed(true), 0);
+      const id = window.setTimeout(() => {
+        recordStargazerPerfPatch({ webglUnavailable: true });
+        onWebglUnavailableRef.current?.();
+        setWebglFailed(true);
+      }, 0);
       return () => {
         disposed = true;
         window.clearTimeout(id);
       };
     }
-  }, [pointerInputRef]);
-
-  if (webglFailed) {
-    const isFallbackLetterBg = sceneMode === "letter-background";
-    return (
-      <div
-        className="flex h-full w-full items-center justify-center transition-opacity duration-700"
-        style={{ opacity: isFallbackLetterBg ? 0.16 : 1 }}
-      >
-        <FlowerFallback
-          visible={active}
-          targetMode={isFallbackLetterBg ? "single" : targetMode}
-          interactionState={
-            isFallbackLetterBg
-              ? "single"
-              : targetMode === "bouquet"
-                ? "bouquet"
-                : "single"
-          }
-          revealMs={ANIMATION_TIMING.flowerRevealMs}
-        />
-      </div>
-    );
-  }
+  }, [contextRestoreCount, pointerInputRef]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="block h-full w-full touch-manipulation"
-      aria-label={
-        targetMode === "bouquet"
-          ? "Procedural 3D bouquet of four pink Stargazer lilies"
-          : "Procedural 3D pink Stargazer lily"
-      }
-      role="img"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        className={
+          webglFailed ? "hidden" : "block h-full w-full touch-manipulation"
+        }
+        aria-hidden={webglFailed || undefined}
+        aria-label={
+          targetMode === "bouquet"
+            ? "Procedural 3D bouquet of four pink Stargazer lilies"
+            : "Procedural 3D pink Stargazer lily"
+        }
+        role="img"
+      />
+      {webglFailed && (
+        <div
+          role="status"
+          data-stargazer-webgl-unavailable="true"
+          className="flex h-full w-full items-center justify-center bg-[#08080C] px-6 text-center text-sm text-[#F5EDE4]/70"
+        >
+          WebGL rendering is unavailable in this browser.
+        </div>
+      )}
+    </>
   );
 }

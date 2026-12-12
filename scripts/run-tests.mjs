@@ -17,6 +17,8 @@ const FILES = [
   "src/lib/cosmic/CosmicTimeline.ts",
   "src/lib/bouquet/heartSwarmReveal.ts",
   "src/lib/flower/awakeningState.ts",
+  "src/lib/flower/stargazerGeometry.ts",
+  "src/lib/flower/stargazerPrewarm.ts",
   "src/lib/flower/stargazerShaders.ts",
   "src/config/animation.ts",
   "src/config/anniversaryLetter.ts",

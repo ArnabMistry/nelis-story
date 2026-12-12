@@ -9,6 +9,16 @@ import {
   SPARK_DURATION_SEC,
   computeEnergyCurveControl,
 } from "../src/lib/flower/awakeningState";
+import {
+  clearCachedStargazerBouquetBuffers,
+  getCachedStargazerBouquetBuffers,
+} from "../src/lib/flower/stargazerGeometry";
+import {
+  getStargazerPerfMetrics,
+  markStargazerSceneVisible,
+  prewarmStargazerGeometryCpu,
+  recordStargazerPerfPatch,
+} from "../src/lib/flower/stargazerPrewarm";
 import { STARGAZER_VERTEX_SHADER } from "../src/lib/flower/stargazerShaders";
 
 test("Phase Zero wandering spark cycles intermittently with subtle flower glow and never triggers awakening", () => {
@@ -271,4 +281,35 @@ test("replay reset clears state cleanly, shaders define progressive uniforms, an
   );
   assert.equal(rendererSrc.includes("uDemoRingAlpha"), false);
   assert.equal(rendererSrc.includes("uDemoFill"), false);
+});
+
+test("Stargazer prewarm caches deterministic geometry without SVG substitution and computes zero visible-to-first-frame delay", () => {
+  clearCachedStargazerBouquetBuffers();
+  const firstCompact = getCachedStargazerBouquetBuffers("compact");
+  const secondCompact = getCachedStargazerBouquetBuffers("compact");
+  assert.equal(firstCompact, secondCompact, "cached geometry reference must be reused cleanly");
+  assert.ok(firstCompact.pointCount > 10_000);
+
+  prewarmStargazerGeometryCpu();
+  recordStargazerPerfPatch({
+    rendererInitialized: true,
+    shadersReady: true,
+    firstValidFrameMs: 1200,
+    firstValidFrame: true,
+  });
+  markStargazerSceneVisible();
+  const snap = getStargazerPerfMetrics();
+  assert.equal(snap.rendererInitialized, true);
+  assert.equal(snap.shadersReady, true);
+  assert.equal(snap.flowerGeometryReady, true);
+  assert.equal(snap.firstValidFrame, true);
+  assert.equal(snap.visibleToFirstFrameDelayMs, 0);
+
+  // Confirm StargazerScene no longer imports or renders FlowerFallback SVG
+  const sceneSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/components/flower/StargazerScene.tsx"),
+    "utf8"
+  );
+  assert.equal(sceneSrc.includes("FlowerFallback"), false);
+  assert.equal(sceneSrc.includes("KHR_parallel_shader_compile"), true);
 });
