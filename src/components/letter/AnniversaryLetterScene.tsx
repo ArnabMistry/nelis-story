@@ -52,6 +52,8 @@ export function AnniversaryLetterScene({
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
   const [progressiveReady, setProgressiveReady] = useState(false);
   const [revealSkipped, setRevealSkipped] = useState(false);
+  const [signOffVisible, setSignOffVisible] = useState(false);
+  const [signatureStarted, setSignatureStarted] = useState(false);
   const [headCount, setHeadCount] = useState<number>(
     ANIMATION_TIMING.initialWritingHeads
   );
@@ -411,6 +413,33 @@ export function AnniversaryLetterScene({
 
   const isMaxHeads = headCount >= ANIMATION_TIMING.maxWritingHeads;
 
+  // Reveal "Yours, forever." cleanly after all letter paragraphs settle, then begin signature
+  useEffect(() => {
+    if (!letterMounted || !allRevealed) {
+      return;
+    }
+
+    const signOffDelayMs = reducedMotion ? 0 : 850;
+    const signatureDelayMs = reducedMotion ? 0 : 500;
+    let signatureTimer = 0;
+
+    const signOffTimer = window.setTimeout(() => {
+      if (destroyedRef.current) return;
+      setSignOffVisible(true);
+      signatureTimer = window.setTimeout(() => {
+        if (destroyedRef.current) return;
+        setSignatureStarted(true);
+      }, signatureDelayMs);
+    }, signOffDelayMs);
+
+    return () => {
+      window.clearTimeout(signOffTimer);
+      if (signatureTimer) {
+        window.clearTimeout(signatureTimer);
+      }
+    };
+  }, [letterMounted, allRevealed, reducedMotion]);
+
   const handleSpeedUp = useCallback(() => {
     if (allRevealed || isMaxHeads) return;
     const now = performance.now();
@@ -482,7 +511,7 @@ export function AnniversaryLetterScene({
 
       {/* Scrollable midnight anniversary letter opening cleanly near the upper viewport */}
       {letterMounted && (
-        <main className="relative z-20 mx-auto flex w-full max-w-[38rem] flex-col px-6 pt-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)] pb-[max(4.5rem,calc(env(safe-area-inset-bottom)+3rem))] sm:px-10 sm:pt-[calc(max(1rem,env(safe-area-inset-top))+4rem)]">
+        <main className="relative z-20 mx-auto flex w-full max-w-[38rem] flex-col px-6 pt-[calc(max(0.75rem,env(safe-area-inset-top))+3.5rem)] pb-[max(5rem,calc(env(safe-area-inset-bottom)+3.5rem))] sm:px-10 sm:pt-[calc(max(1rem,env(safe-area-inset-top))+4rem)]">
           {/* Editorial letter dateline above the title */}
           <div className="mb-3.5 flex items-center justify-between gap-4">
             <span
@@ -525,6 +554,49 @@ export function AnniversaryLetterScene({
               </Fragment>
             ))}
           </article>
+
+          {/* Final personal closing — appears only after the complete letter has revealed */}
+          <footer
+            data-letter-signoff="true"
+            className="mt-8 flex flex-col items-end text-right sm:mt-10"
+          >
+            <p
+              data-letter-signoff-text="true"
+              className="m-0 italic text-[17px] leading-[1.5] tracking-[0.02em] text-[#F5EDE4]/90 sm:text-[19px]"
+              style={{
+                fontFamily: "var(--font-story-serif), Georgia, serif",
+                opacity: signOffVisible ? 1 : 0,
+                transform:
+                  reducedMotion || signOffVisible
+                    ? "translateY(0)"
+                    : "translateY(5px)",
+                transition: reducedMotion
+                  ? "opacity 300ms ease"
+                  : "opacity 850ms cubic-bezier(0.22, 1, 0.36, 1), transform 850ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+            >
+              Yours, forever.
+            </p>
+
+            <div
+              data-letter-signature-slot="true"
+              className="mt-2.5 aspect-[1125/671] w-[clamp(11.5rem,44vw,15.5rem)] max-w-full select-none sm:mt-3"
+            >
+              {signatureStarted && (
+                // Native animated SVG draws once over ~7.1s with transparent background
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src="/animation/arnab-signature.svg"
+                  alt="Handwritten signature of Arnab"
+                  data-letter-signature="true"
+                  width={1125}
+                  height={671}
+                  draggable={false}
+                  className="pointer-events-none block h-full w-full select-none object-contain opacity-95"
+                />
+              )}
+            </div>
+          </footer>
         </main>
       )}
     </div>
