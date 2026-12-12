@@ -581,7 +581,7 @@ export function AnniversaryLetterScene({
 
             <HandwrittenSignature
               preload={letterMounted}
-              started={signatureStarted}
+              eligible={signatureStarted}
               reducedMotion={reducedMotion}
             />
           </footer>

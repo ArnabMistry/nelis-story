@@ -11,19 +11,19 @@ import {
 
 interface HandwrittenSignatureProps {
   preload: boolean;
-  started: boolean;
+  eligible: boolean;
   reducedMotion: boolean;
 }
 
 /**
  * Renders `/animation/arnab-signature.svg` as an inline DOM `<svg>` driven directly by
  * measured path lengths and an elapsed timeline instead of external `<img src="*.svg">`
- * CSS keyframes, ensuring reliable rendering in Android WebViews (including Instagram's
- * in-app browser) without `SVGImage` stalling at `opacity: 0`.
+ * CSS keyframes. Remains idle once eligible until at least 25% of its container enters
+ * the visible viewport, then plays once over 7108.9ms and holds completed strokes.
  */
 export function HandwrittenSignature({
   preload,
-  started,
+  eligible,
   reducedMotion,
 }: HandwrittenSignatureProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -38,8 +38,11 @@ export function HandwrittenSignature({
     loadError: false,
   }));
 
+  const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
+
+  // Preload and parse the signature SVG once ready without starting visual playback
   useEffect(() => {
-    if (!preload && !started) return;
+    if (!preload && !eligible) return;
     const cached = getCachedParsedSignature();
     if (cached) {
       let alive = true;
@@ -69,10 +72,51 @@ export function HandwrittenSignature({
     return () => {
       cancelled = true;
     };
-  }, [preload, started, parsed, loadError]);
+  }, [preload, eligible, parsed, loadError]);
+
+  // One-shot viewport gate: remain idle after letter completion until scrolled into view (>=25%)
+  useEffect(() => {
+    if (!eligible || hasEnteredViewport) return;
+    const target = rootRef.current;
+    if (!target) return;
+
+    if (typeof IntersectionObserver === "undefined") {
+      let alive = true;
+      void Promise.resolve().then(() => {
+        if (alive) setHasEnteredViewport(true);
+      });
+      return () => {
+        alive = false;
+      };
+    }
+
+    let triggered = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (triggered) return;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.25) {
+            triggered = true;
+            observer.disconnect();
+            setHasEnteredViewport(true);
+            break;
+          }
+        }
+      },
+      { threshold: 0.25 }
+    );
+
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+    };
+  }, [eligible, hasEnteredViewport]);
+
+  const activeDraw = eligible && hasEnteredViewport;
 
   useEffect(() => {
-    if (!started || !parsed) return;
+    if (!activeDraw || !parsed) return;
 
     const inkLengths: number[] = new Array(parsed.inkPaths.length).fill(0);
     const inkDone: boolean[] = new Array(parsed.inkPaths.length).fill(false);
@@ -197,27 +241,14 @@ export function HandwrittenSignature({
 
     rafId = window.requestAnimationFrame(step);
 
-    // Ensure elapsed progress catches up cleanly if a mobile WebView throttled offscreen rAF
+    // Ensure elapsed progress finishes cleanly if backgrounded during playback
     const backupTimer = window.setTimeout(finishAll, durationMs + 160);
-    const handleCatchUp = () => {
+    const handleVisibilityCatchUp = () => {
       if (!finished) {
         applyAtTimestamp(performance.now());
       }
     };
-    document.addEventListener("visibilitychange", handleCatchUp);
-
-    let observer: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== "undefined" && rootRef.current) {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            handleCatchUp();
-          }
-        },
-        { threshold: 0.05 }
-      );
-      observer.observe(rootRef.current);
-    }
+    document.addEventListener("visibilitychange", handleVisibilityCatchUp);
 
     return () => {
       finished = true;
@@ -225,16 +256,18 @@ export function HandwrittenSignature({
         window.cancelAnimationFrame(rafId);
       }
       window.clearTimeout(backupTimer);
-      document.removeEventListener("visibilitychange", handleCatchUp);
-      observer?.disconnect();
+      document.removeEventListener("visibilitychange", handleVisibilityCatchUp);
     };
-  }, [started, parsed, reducedMotion]);
+  }, [activeDraw, parsed, reducedMotion]);
 
-  if (started && loadError) {
+  if (activeDraw && loadError) {
     return (
       <div
+        ref={rootRef}
         data-letter-signature-slot="true"
-        className="mt-2.5 flex aspect-[1125/671] w-[clamp(11.5rem,44vw,15.5rem)] max-w-full items-center justify-end sm:mt-3"
+        data-letter-signature-eligible={eligible ? "true" : "false"}
+        data-letter-signature-triggered={hasEnteredViewport ? "true" : "false"}
+        className="mt-2 flex aspect-[1125/671] w-[clamp(9rem,34vw,11.5rem)] max-w-full items-center justify-end sm:mt-2.5"
       >
         <p
           role="status"
@@ -251,9 +284,11 @@ export function HandwrittenSignature({
     <div
       ref={rootRef}
       data-letter-signature-slot="true"
-      className="mt-2.5 aspect-[1125/671] w-[clamp(11.5rem,44vw,15.5rem)] max-w-full select-none sm:mt-3"
+      data-letter-signature-eligible={eligible ? "true" : "false"}
+      data-letter-signature-triggered={hasEnteredViewport ? "true" : "false"}
+      className="mt-2 aspect-[1125/671] w-[clamp(9rem,34vw,11.5rem)] max-w-full select-none sm:mt-2.5"
     >
-      {started && parsed && (
+      {activeDraw && parsed && (
         <svg
           viewBox={parsed.viewBox}
           width={parsed.width}
