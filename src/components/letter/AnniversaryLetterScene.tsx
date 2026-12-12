@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -14,16 +15,18 @@ import { compileSectionHandwritingStrokes } from "@/lib/letter/HandwritingPathSo
 import { ParticleEngine } from "@/lib/letter/ParticleEngine";
 import type { ScreenOrigin } from "@/types/story";
 import { AnniversaryLetterControls } from "./AnniversaryLetterControls";
+import {
+  LetterMusicPlayer,
+  type LetterMusicController,
+} from "./LetterMusicPlayer";
 import { ParticleTextReveal } from "./ParticleTextReveal";
 
 interface AnniversaryLetterSceneProps {
   heartOrigin: ScreenOrigin | null;
   reducedMotion: boolean;
   letterBloomRef?: MutableRefObject<number>;
+  musicController?: LetterMusicController;
   onFireworkStart?: () => void;
-  onWritingStart?: () => void;
-  onWritingProgress?: (progress: number) => void;
-  onWritingComplete?: () => void;
   onLetterEntered?: () => void;
   onReplay: () => void;
 }
@@ -32,10 +35,8 @@ export function AnniversaryLetterScene({
   heartOrigin,
   reducedMotion,
   letterBloomRef,
+  musicController,
   onFireworkStart,
-  onWritingStart,
-  onWritingProgress,
-  onWritingComplete,
   onLetterEntered,
   onReplay,
 }: AnniversaryLetterSceneProps) {
@@ -56,26 +57,11 @@ export function AnniversaryLetterScene({
   );
 
   const onFireworkStartRef = useRef(onFireworkStart);
-  const onWritingStartRef = useRef(onWritingStart);
-  const onWritingProgressRef = useRef(onWritingProgress);
-  const onWritingCompleteRef = useRef(onWritingComplete);
   const onLetterEnteredRef = useRef(onLetterEntered);
 
   useEffect(() => {
     onFireworkStartRef.current = onFireworkStart;
   }, [onFireworkStart]);
-
-  useEffect(() => {
-    onWritingStartRef.current = onWritingStart;
-  }, [onWritingStart]);
-
-  useEffect(() => {
-    onWritingProgressRef.current = onWritingProgress;
-  }, [onWritingProgress]);
-
-  useEffect(() => {
-    onWritingCompleteRef.current = onWritingComplete;
-  }, [onWritingComplete]);
 
   useEffect(() => {
     onLetterEnteredRef.current = onLetterEntered;
@@ -88,55 +74,9 @@ export function AnniversaryLetterScene({
   const skippedRef = useRef(false);
   const pendingTimerRef = useRef<number | null>(null);
   const destroyedRef = useRef(false);
-  const writingAudioStartedRef = useRef(false);
-  const writingAudioEndedRef = useRef(false);
-  const maxWritingProgressRef = useRef<number>(0);
 
   const sections = ANNIVERSARY_LETTER.sections;
   const totalSections = sections.length;
-
-  const sectionWeightMap = useMemo(() => {
-    const weights = new Map<string, number>();
-    let total = 0;
-    for (let i = 0; i < sections.length; i++) {
-      const s = sections[i];
-      const w = Math.max(12, s.text.length + (s.secondaryText?.length ?? 0));
-      weights.set(s.id, w);
-      total += w;
-    }
-    return { weights, total: Math.max(1, total) };
-  }, [sections]);
-
-  const emitWritingProgress = useCallback(() => {
-    if (
-      destroyedRef.current ||
-      !writingAudioStartedRef.current ||
-      writingAudioEndedRef.current
-    ) {
-      return;
-    }
-
-    let weightedDone = 0;
-    for (let i = 0; i < sections.length; i++) {
-      const id = sections[i].id;
-      if (revealedSetRef.current.has(id)) {
-        weightedDone += sectionWeightMap.weights.get(id) ?? 0;
-      }
-    }
-
-    const active = engineRef.current?.getActiveSectionWriteFraction();
-    if (active && !revealedSetRef.current.has(active.sectionId)) {
-      const activeWeight = sectionWeightMap.weights.get(active.sectionId) ?? 0;
-      weightedDone += activeWeight * active.fraction;
-    }
-
-    const normalized = Math.max(
-      maxWritingProgressRef.current,
-      Math.min(1, weightedDone / sectionWeightMap.total)
-    );
-    maxWritingProgressRef.current = normalized;
-    onWritingProgressRef.current?.(normalized);
-  }, [sections, sectionWeightMap]);
 
   const allRevealed = useMemo(() => {
     return revealSkipped || revealedIds.size >= totalSections;
@@ -149,31 +89,16 @@ export function AnniversaryLetterScene({
     []
   );
 
-  const markRevealed = useCallback(
-    (sectionId: string) => {
-      if (destroyedRef.current || revealedSetRef.current.has(sectionId)) return;
-      revealedSetRef.current.add(sectionId);
-      if (
-        revealedSetRef.current.size >= totalSections &&
-        writingAudioStartedRef.current &&
-        !writingAudioEndedRef.current
-      ) {
-        maxWritingProgressRef.current = 1;
-        onWritingProgressRef.current?.(1);
-        writingAudioEndedRef.current = true;
-        onWritingCompleteRef.current?.();
-      } else {
-        emitWritingProgress();
-      }
-      setRevealedIds((prev) => {
-        if (prev.has(sectionId)) return prev;
-        const next = new Set(prev);
-        next.add(sectionId);
-        return next;
-      });
-    },
-    [totalSections, emitWritingProgress]
-  );
+  const markRevealed = useCallback((sectionId: string) => {
+    if (destroyedRef.current || revealedSetRef.current.has(sectionId)) return;
+    revealedSetRef.current.add(sectionId);
+    setRevealedIds((prev) => {
+      if (prev.has(sectionId)) return prev;
+      const next = new Set(prev);
+      next.add(sectionId);
+      return next;
+    });
+  }, []);
 
   const revealSectionAt = useCallback(
     (index: number, onDone?: () => void) => {
@@ -290,9 +215,6 @@ export function AnniversaryLetterScene({
     revealedSetRef.current = new Set();
     queuedUpToIndexRef.current = 1;
     activeAnimatingIdxRef.current = -1;
-    writingAudioStartedRef.current = false;
-    writingAudioEndedRef.current = false;
-    maxWritingProgressRef.current = 0;
 
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
@@ -349,12 +271,6 @@ export function AnniversaryLetterScene({
 
       onLetterEnteredRef.current?.();
       setWritingStarted(true);
-      if (!writingAudioStartedRef.current) {
-        writingAudioStartedRef.current = true;
-        maxWritingProgressRef.current = 0;
-        onWritingStartRef.current?.();
-        onWritingProgressRef.current?.(0);
-      }
 
       // 1. Salutation ("My nelicat,")
       revealSectionAt(0, () => {
@@ -389,10 +305,6 @@ export function AnniversaryLetterScene({
 
     return () => {
       destroyedRef.current = true;
-      if (writingAudioStartedRef.current && !writingAudioEndedRef.current) {
-        writingAudioEndedRef.current = true;
-        onWritingCompleteRef.current?.();
-      }
       if (pendingTimerRef.current !== null) {
         window.clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
@@ -401,19 +313,6 @@ export function AnniversaryLetterScene({
       engineRef.current = null;
     };
   }, [heartOrigin, reducedMotion, sections, markRevealed, revealSectionAt]);
-
-  // Authoritative real-time writing progress sampler synchronizing letter audio attenuation
-  useEffect(() => {
-    if (!letterMounted || !writingStarted || allRevealed || reducedMotion) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      emitWritingProgress();
-    }, 120);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [letterMounted, writingStarted, allRevealed, reducedMotion, emitWritingProgress]);
 
   // Scroll-driven normalized Stargazer bloom progress [0..1] via ref from dedicated scroll container
   useEffect(() => {
@@ -544,12 +443,6 @@ export function AnniversaryLetterScene({
 
     const allIds = sections.map((s) => s.id);
     allIds.forEach((id) => revealedSetRef.current.add(id));
-    maxWritingProgressRef.current = 1;
-    if (writingAudioStartedRef.current && !writingAudioEndedRef.current) {
-      onWritingProgressRef.current?.(1);
-      writingAudioEndedRef.current = true;
-      onWritingCompleteRef.current?.();
-    }
     setRevealedIds(new Set(allIds));
     onLetterEnteredRef.current?.();
   }, [sections]);
@@ -607,17 +500,29 @@ export function AnniversaryLetterScene({
 
           <article aria-label="Two-month anniversary letter">
             {sections.map((section) => (
-              <ParticleTextReveal
-                key={section.id}
-                section={section}
-                revealed={
-                  revealSkipped ||
-                  reducedMotion ||
-                  revealedIds.has(section.id)
-                }
-                reducedMotion={reducedMotion}
-                registerNode={registerNode}
-              />
+              <Fragment key={section.id}>
+                <ParticleTextReveal
+                  section={section}
+                  revealed={
+                    revealSkipped ||
+                    reducedMotion ||
+                    revealedIds.has(section.id)
+                  }
+                  reducedMotion={reducedMotion}
+                  registerNode={registerNode}
+                />
+                {section.kind === "salutation" && (
+                  <LetterMusicPlayer
+                    controller={musicController}
+                    visible={
+                      revealedIds.has(section.id) ||
+                      revealSkipped ||
+                      reducedMotion
+                    }
+                    reducedMotion={reducedMotion}
+                  />
+                )}
+              </Fragment>
             ))}
           </article>
         </main>

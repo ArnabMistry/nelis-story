@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BouquetMessageOverlay } from "@/components/bouquet/BouquetMessageOverlay";
 import type { AwakeningPointerInput } from "@/components/flower/StargazerScene";
 import { AnniversaryLetterScene } from "@/components/letter/AnniversaryLetterScene";
+import { useLetterMusicController } from "@/components/letter/LetterMusicPlayer";
 import {
   CosmicPrelude,
   type PreludeGestureUnlockMeta,
@@ -140,6 +141,9 @@ export function StoryExperience() {
     useState<FlowerInteractionState>("single");
   const [bouquetMessageActive, setBouquetMessageActive] = useState(false);
   const [heartOrigin, setHeartOrigin] = useState<ScreenOrigin | null>(null);
+  const letterMusicController = useLetterMusicController({
+    active: Boolean(heartOrigin),
+  });
   const soundEnabled = useSoundPreference();
   const letterBloomRef = useRef(0);
   const typingAudioRef = useRef<TypingAudioEngine | null>(null);
@@ -823,23 +827,6 @@ export function StoryExperience() {
     setState("firework");
   }, [runKey]);
 
-  const handleLetterWritingStart = useCallback(() => {
-    typingAudioRef.current?.playSfxCue("letter-reveal", {
-      triggerSource: "lifecycle",
-      dedupKey: `letter-reveal-${runKey}-${letterRunKey}`,
-      progress: 0,
-    });
-  }, [runKey, letterRunKey]);
-
-  const handleLetterWritingProgress = useCallback((progress: number) => {
-    typingAudioRef.current?.setSfxCueProgress("letter-reveal", progress);
-  }, []);
-
-  const handleLetterWritingComplete = useCallback(() => {
-    typingAudioRef.current?.setSfxCueProgress("letter-reveal", 1);
-    typingAudioRef.current?.fadeOutSfxCue("letter-reveal", 0.65);
-  }, []);
-
   const handleLetterEntered = useCallback(() => {
     setState("anniversary-letter");
   }, []);
@@ -1300,10 +1287,8 @@ export function StoryExperience() {
           heartOrigin={heartOrigin}
           reducedMotion={reducedMotion}
           letterBloomRef={letterBloomRef}
+          musicController={letterMusicController}
           onFireworkStart={handleFireworkStart}
-          onWritingStart={handleLetterWritingStart}
-          onWritingProgress={handleLetterWritingProgress}
-          onWritingComplete={handleLetterWritingComplete}
           onLetterEntered={handleLetterEntered}
           onReplay={handleReplay}
         />
