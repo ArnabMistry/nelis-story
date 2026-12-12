@@ -15,6 +15,7 @@ import { compileSectionHandwritingStrokes } from "@/lib/letter/HandwritingPathSo
 import { ParticleEngine } from "@/lib/letter/ParticleEngine";
 import type { ScreenOrigin } from "@/types/story";
 import { AnniversaryLetterControls } from "./AnniversaryLetterControls";
+import { HandwrittenSignature } from "./HandwrittenSignature";
 import {
   LetterMusicPlayer,
   type LetterMusicController,
@@ -170,7 +171,7 @@ export function AnniversaryLetterScene({
   );
 
   // Processes queued body paragraphs & sign-off sequentially without conflicting waves
-  const pumpQueueRef = useRef<() => void>(() => {});
+  const pumpQueueRef = useRef<() => void>(() => { });
 
   const pumpProgressiveQueue = useCallback(() => {
     if (
@@ -578,24 +579,11 @@ export function AnniversaryLetterScene({
               Yours, forever.
             </p>
 
-            <div
-              data-letter-signature-slot="true"
-              className="mt-2.5 aspect-[1125/671] w-[clamp(11.5rem,44vw,15.5rem)] max-w-full select-none sm:mt-3"
-            >
-              {signatureStarted && (
-                // Native animated SVG draws once over ~7.1s with transparent background
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src="/animation/arnab-signature.svg"
-                  alt="Handwritten signature of Arnab"
-                  data-letter-signature="true"
-                  width={1125}
-                  height={671}
-                  draggable={false}
-                  className="pointer-events-none block h-full w-full select-none object-contain opacity-95"
-                />
-              )}
-            </div>
+            <HandwrittenSignature
+              preload={letterMounted}
+              started={signatureStarted}
+              reducedMotion={reducedMotion}
+            />
           </footer>
         </main>
       )}

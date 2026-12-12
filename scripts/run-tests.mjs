@@ -20,6 +20,7 @@ const FILES = [
   "src/lib/flower/stargazerGeometry.ts",
   "src/lib/flower/stargazerPrewarm.ts",
   "src/lib/flower/stargazerShaders.ts",
+  "src/lib/letter/signatureSvg.ts",
   "src/config/animation.ts",
   "src/config/anniversaryLetter.ts",
   "tests/typingAudioEngine.test.ts",
@@ -27,6 +28,7 @@ const FILES = [
   "tests/stargazerAwakening.test.ts",
   "tests/heartSwarmReveal.test.ts",
   "tests/anniversaryLetter.test.ts",
+  "tests/signatureSvg.test.ts",
 ];
 
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
@@ -68,6 +70,7 @@ try {
     path.join(OUT_DIR, "tests/stargazerAwakening.test.js"),
     path.join(OUT_DIR, "tests/heartSwarmReveal.test.js"),
     path.join(OUT_DIR, "tests/anniversaryLetter.test.js"),
+    path.join(OUT_DIR, "tests/signatureSvg.test.js"),
   ];
   const res = spawnSync(process.execPath, ["--test", ...compiledTests], {
     stdio: "inherit",
